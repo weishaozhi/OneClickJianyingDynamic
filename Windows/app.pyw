@@ -12,7 +12,7 @@ from engine import JobError, process
 
 MODES = {
     "mp4": ("导出 MP4", "把文案和本地配乐加到成片，可直接使用。"),
-    "draft": ("生成剪映草稿（预览）", "生成独立的视频和文字轨，打开剪映后可修改并从曲库选歌。"),
+    "draft": ("生成剪映草稿（预览）", "生成独立的视频和文字轨。可选填本地配乐，写入时长对齐的音频轨；不填时可在剪映曲库选歌。"),
     "assets": ("生成导入素材", "生成循环视频和 SRT 文案，可分别导入剪映继续编辑。"),
 }
 VIDEO_TYPES = [("视频", "*.mp4 *.mov *.m4v *.mkv *.webm *.avi"), ("所有文件", "*.*")]
@@ -114,7 +114,7 @@ class Window:
     def sync_mode(self):
         mode = self.mode.get()
         self.detail.set(MODES[mode][1])
-        for controls, visible in ((self.music_row, mode == "mp4"), (self.output_row, mode != "draft"),
+        for controls, visible in ((self.music_row, mode != "assets"), (self.output_row, mode != "draft"),
                                   (self.draft_row, mode == "draft")):
             for widget in controls:
                 if visible:
@@ -126,7 +126,7 @@ class Window:
         mode = self.mode.get()
         video = self.video.get().strip()
         caption = self.caption.get("1.0", "end-1c")
-        music = self.music.get().strip() if mode == "mp4" else None
+        music = self.music.get().strip() if mode != "assets" else None
         output = (self.draft_root if mode == "draft" else self.destination).get().strip()
         if not video or not caption.strip() or not output or (mode == "mp4" and not music):
             self.status.set("请填写文案并选齐当前生成方式所需的文件和文件夹。")

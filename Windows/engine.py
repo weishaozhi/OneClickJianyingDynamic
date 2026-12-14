@@ -273,7 +273,7 @@ def process(source, caption, mode, output, music=None, status=lambda _: None):
 
     if mode == "draft":
         from draft_export import create_draft
-        return create_draft(source, caption, video, plan, output, status)
+        return create_draft(source, caption, video, plan, output, status, music)
     if mode not in ("mp4", "assets"):
         raise JobError("未知的输出模式。")
 

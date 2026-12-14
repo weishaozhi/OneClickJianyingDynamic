@@ -6,7 +6,7 @@ import tempfile
 from engine import FPS, JobError, micros, output_name
 
 
-def create_draft(source, caption, video, plan, output, status):
+def create_draft(source, caption, video, plan, output, status, music=None):
     try:
         import pyJianYingDraft as draft
     except ImportError as exc:
@@ -27,6 +27,22 @@ def create_draft(source, caption, video, plan, output, status):
             material = draft.VideoMaterial(str(source))
             script.add_track(draft.TrackType.video, "画面")
             script.add_track(draft.TrackType.text, "文案")
+            draft_duration = micros(plan.total_frames)
+            if music:
+                script.add_track(draft.TrackType.audio, "配乐")
+                audio = draft.AudioMaterial(music)
+                if audio.duration <= 0:
+                    raise JobError("本地配乐读不到有效的时长。")
+                # 短视频循环铺满成片，长音乐截取到与成片结束时间完全一致。
+                offset = 0
+                while offset < draft_duration:
+                    length = min(audio.duration, draft_duration - offset)
+                    clip = draft.AudioSegment(
+                        audio, draft.trange(offset, length),
+                        source_timerange=draft.trange(0, length),
+                    )
+                    script.add_segment(clip, "配乐")
+                    offset += length
             transitions = draft.TransitionType
             transition = getattr(transitions, "柔雅衔接", None) or getattr(transitions, "叠化", None)
             if plan.cuts and transition is None:
@@ -61,8 +77,9 @@ def create_draft(source, caption, video, plan, output, status):
             tracks = [track.get("type") for track in data.get("tracks", [])]
             if (data.get("duration") != micros(plan.total_frames)
                     or "video" not in tracks or "text" not in tracks
+                    or (music and "audio" not in tracks)
                     or not metadata.is_file()):
-                raise JobError("草稿文件缺少完整的视频或文字轨。")
+                raise JobError("草稿文件缺少完整的视频、文字或音频轨。")
             destination = output / name
             project.rename(destination)
     except (OSError, RuntimeError, ValueError) as exc:
