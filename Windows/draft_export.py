@@ -25,7 +25,7 @@ def create_draft(source, caption, video, plan, output, status, music=None):
         with tempfile.TemporaryDirectory(prefix=".jianying-", dir=output) as staging:
             script = draft.DraftFolder(staging).create_draft(name, width, height, fps=FPS)
             material = draft.VideoMaterial(str(source))
-            script.add_track(draft.TrackType.video, "画面")
+            script.add_track(draft.TrackType.video, "画面", mute=True)
             script.add_track(draft.TrackType.text, "文案")
             draft_duration = micros(plan.total_frames)
             if music:
@@ -78,8 +78,10 @@ def create_draft(source, caption, video, plan, output, status, music=None):
             if (data.get("duration") != micros(plan.total_frames)
                     or "video" not in tracks or "text" not in tracks
                     or (music and "audio" not in tracks)
+                    or any(track.get("type") == "video" and not track.get("attribute")
+                           for track in data.get("tracks", []))
                     or not metadata.is_file()):
-                raise JobError("草稿文件缺少完整的视频、文字或音频轨。")
+                raise JobError("草稿文件缺少完整的视频、文字或静音画面轨。")
             destination = output / name
             project.rename(destination)
     except (OSError, RuntimeError, ValueError) as exc:
