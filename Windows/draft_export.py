@@ -101,6 +101,18 @@ def create_from_template(draft_root, template_name, source, output, status):
     output = Path(output).resolve()
     if not folder.is_dir() or not output.is_dir():
         raise JobError("请选择有效的剪映草稿目录和输出文件夹。")
+    source_draft = folder / template_name / "draft_content.json"
+    if not source_draft.is_file():
+        raise JobError(f"草稿目录中没有名为「{template_name}」的模板。")
+    try:
+        head = source_draft.open("rb").read(1)
+    except OSError as exc:
+        raise JobError(f"无法读取模板草稿。{exc}") from exc
+    if head != b"{":
+        raise JobError(
+            "此剪映版本的草稿文件已加密，无法直接替换视频素材。\n"
+            "请换用可解析的旧版明文草稿，或先把模板草稿在剪映中另存为兼容格式。"
+        )
     try:
         folder_api = draft.DraftFolder(str(folder))
         if not folder_api.has_draft(template_name):
