@@ -251,21 +251,38 @@ def write_subtitles(caption, frames, destination):
 
 def template_names(draft_root):
     """List local draft names in a Jianying draft directory."""
-    folder = Path(draft_root).resolve()
+    folder = Path(draft_root).resolve() if draft_root else Path()
     if not folder.is_dir():
-        raise JobError("请选择有效的剪映草稿目录。")
+        return []
     meta = folder / "root_meta_info.json"
-    try:
-        data = json.loads(meta.read_text(encoding="utf-8-sig"))
-        names = [item.get("draft_name", "") for item in data.get("all_draft_store", [])
-                 if item.get("draft_name") and not item.get("draft_is_invisible")
-                 and not item.get("tm_draft_removed")]
-    except (OSError, ValueError, TypeError) as exc:
-        raise JobError(f"读取剪映草稿列表失败。{exc}") from exc
+    names = []
+    if meta.is_file():
+        try:
+            data = json.loads(meta.read_text(encoding="utf-8-sig"))
+            names = [item.get("draft_name", "") for item in data.get("all_draft_store", [])
+                     if item.get("draft_name") and not item.get("draft_is_invisible")
+                     and not item.get("tm_draft_removed")]
+        except (OSError, ValueError, TypeError):
+            names = []
     if not names:
         names = [item.name for item in folder.iterdir()
                  if item.is_dir() and (item / "draft_content.json").is_file()]
     return sorted(set(names))
+
+
+def default_draft_root():
+    """Find Jianying's configured local draft directory."""
+    try:
+        meta = (Path(os.environ.get("LOCALAPPDATA", "")) / "JianyingPro/User Data/Projects"
+                / "com.lveditor.draft/root_meta_info.json")
+        data = json.loads(meta.read_text(encoding="utf-8-sig"))
+        for item in data.get("all_draft_store", []):
+            path = Path(item.get("draft_root_path", ""))
+            if path.is_dir():
+                return str(path)
+    except (OSError, ValueError, TypeError):
+        pass
+    return ""
 
 
 def output_name(prefix):

@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import traceback
 
-from engine import JobError, process, template_names
+from engine import default_draft_root, process, template_names
 
 
 MODES = {
@@ -41,7 +41,7 @@ class Window:
         self.video = tk.StringVar()
         self.music = tk.StringVar()
         self.destination = tk.StringVar(value=str(Path.home()))
-        self.draft_root = tk.StringVar()
+        self.draft_root = tk.StringVar(value=default_draft_root())
         self.template = tk.StringVar()
         self.detail = tk.StringVar()
         self.status = tk.StringVar(value="请选择短视频并填写画面文案。")
@@ -144,11 +144,7 @@ class Window:
         return text, entry, button
 
     def refresh_templates(self):
-        try:
-            names = template_names(self.draft_root.get().strip())
-        except JobError as exc:
-            messagebox.showerror("读取草稿失败", str(exc), parent=self.root)
-            return
+        names = template_names(self.draft_root.get().strip())
         self.template_combo.configure(values=names)
         if names and self.template.get() not in names:
             self.template.set(names[0])
