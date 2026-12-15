@@ -249,19 +249,43 @@ def write_subtitles(caption, frames, destination):
     destination.write_text(f"1\n00:00:00,000 --> {end}\n{lines}\n\n", encoding="utf-8-sig")
 
 
+def template_names(draft_root):
+    """List local draft names in a Jianying draft directory."""
+    folder = Path(draft_root).resolve()
+    if not folder.is_dir():
+        raise JobError("请选择有效的剪映草稿目录。")
+    meta = folder / "root_meta_info.json"
+    try:
+        data = json.loads(meta.read_text(encoding="utf-8-sig"))
+        names = [item.get("draft_name", "") for item in data.get("all_draft_store", [])
+                 if item.get("draft_name") and not item.get("draft_is_invisible")
+                 and not item.get("tm_draft_removed")]
+    except (OSError, ValueError, TypeError) as exc:
+        raise JobError(f"读取剪映草稿列表失败。{exc}") from exc
+    if not names:
+        names = [item.name for item in folder.iterdir()
+                 if item.is_dir() and (item / "draft_content.json").is_file()]
+    return sorted(set(names))
+
+
 def output_name(prefix):
     return f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
 
 
-def process(source, caption, mode, output, music=None, status=lambda _: None):
+def process(source, caption, mode, output, music=None, template=None, save_mode="draft",
+            status=lambda _: None):
     source = Path(source).resolve()
     output = Path(output).resolve()
     music = Path(music).resolve() if music else None
     caption = caption.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not source.is_file() or not caption or "\x00" in caption:
-        raise JobError("请选择有效的视频，并填写画面文案。")
+    if not source.is_file() or "\x00" in caption:
+        raise JobError("请选择有效的视频。")
+    if mode == "template" and not template:
+        raise JobError("请选择模板草稿。")
+    if mode != "template" and not caption:
+        raise JobError("请填写画面文案。")
     if not output.is_dir():
-        raise JobError("请选择一个已有的输出文件夹。")
+        raise JobError("请选择一个已有的文件夹。")
 
     ffmpeg, ffprobe = find_tools()
     status("正在读取视频…")
@@ -271,6 +295,13 @@ def process(source, caption, mode, output, music=None, status=lambda _: None):
         raise JobError("这个文件没有可用的视频轨道。")
     plan = Timeline.from_duration(duration(info, video))
 
+    if mode == "template":
+        from draft_export import create_from_template
+        draft = create_from_template(output, template, source, output, status)
+        if save_mode == "draft":
+            return draft
+        from jianying_export import export_draft
+        return export_draft(draft.name, output, status)
     if mode == "draft":
         from draft_export import create_draft
         return create_draft(source, caption, video, plan, output, status, music)

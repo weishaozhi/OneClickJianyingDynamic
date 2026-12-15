@@ -7,24 +7,28 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import traceback
 
-from engine import JobError, process
+from engine import JobError, process, template_names
 
 
 MODES = {
     "mp4": ("导出 MP4", "把文案和本地配乐加到成片，可直接使用。"),
     "draft": ("生成剪映草稿（预览）", "生成独立的视频和文字轨。可选填本地配乐，写入时长对齐的音频轨；不填时可在剪映曲库选歌。"),
     "assets": ("生成导入素材", "生成循环视频和 SRT 文案，可分别导入剪映继续编辑。"),
+    "template": ("模板替换视频", "以指定草稿为模板，只替换视频内容，保留音乐、转场、特效和文字。短视频循环、长视频截取以对齐时间。"),
+}
+SAVE_MODES = {
+    "draft": ("保存为草稿", "生成新草稿，之后在剪映中打开。"),
+    "video": ("保存为视频", "生成草稿后自动操作剪映导出 MP4。需要剪映专业版在前台，请勿操作鼠标键盘。"),
 }
 VIDEO_TYPES = [("视频", "*.mp4 *.mov *.m4v *.mkv *.webm *.avi"), ("所有文件", "*.*")]
 AUDIO_TYPES = [("音频", "*.mp3 *.wav *.m4a *.aac *.flac *.aiff *.aif *.ogg"), ("所有文件", "*.*")]
-
 
 class Window:
     def __init__(self, root):
         self.root = root
         root.title("剪映一键出片动态版 · Windows")
-        root.minsize(670, 530)
-        root.geometry("760x600")
+        root.minsize(670, 560)
+        root.geometry("760x640")
         if os.name == "nt":
             import ctypes
             try:
@@ -33,10 +37,12 @@ class Window:
                 pass
 
         self.mode = tk.StringVar(value="mp4")
+        self.save_mode = tk.StringVar(value="draft")
         self.video = tk.StringVar()
         self.music = tk.StringVar()
         self.destination = tk.StringVar(value=str(Path.home()))
         self.draft_root = tk.StringVar()
+        self.template = tk.StringVar()
         self.detail = tk.StringVar()
         self.status = tk.StringVar(value="请选择短视频并填写画面文案。")
         self.events = Queue()
@@ -56,26 +62,52 @@ class Window:
         )
         self.path_row(layout, 1, "短视频", self.video, VIDEO_TYPES)
         ttk.Label(layout, text="画面文案").grid(row=2, column=0, sticky="w", pady=(12, 3))
-        self.caption = tk.Text(layout, height=6, wrap="word", undo=True,
+        self.caption = tk.Text(layout, height=5, wrap="word", undo=True,
                                font=("Microsoft YaHei UI", 11), padx=9, pady=7)
         self.caption.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(0, 12))
         ttk.Label(layout, text="生成方式").grid(row=4, column=0, sticky="w", padx=(0, 12))
         modes = ttk.Frame(layout)
         modes.grid(row=4, column=1, columnspan=2, sticky="w")
+        self.mode_buttons = []
+        self.save_buttons = []
         for value, (label, _) in MODES.items():
             button = ttk.Radiobutton(modes, text=label, value=value,
                                      variable=self.mode, command=self.sync_mode)
-            button.pack(side="left", padx=(0, 10))
+            button.pack(side="left", padx=(0, 8))
             self.input_controls.append(button)
+            self.mode_buttons.append(button)
         ttk.Label(layout, textvariable=self.detail, wraplength=520).grid(
             row=5, column=1, columnspan=2, sticky="w", pady=(5, 11)
         )
         self.music_row = self.path_row(layout, 6, "本地配乐", self.music, AUDIO_TYPES)
         self.output_row = self.path_row(layout, 7, "输出文件夹", self.destination)
-        self.draft_row = self.path_row(layout, 7, "剪映草稿目录", self.draft_root)
+
+        template_bar = ttk.Frame(layout)
+        template_bar.grid(row=8, column=0, columnspan=3, sticky="ew", pady=4)
+        self.template_label = ttk.Label(template_bar, text="模板草稿")
+        self.template_combo = ttk.Combobox(template_bar, textvariable=self.template, state="readonly")
+        self.template_refresh = ttk.Button(template_bar, text="刷新", command=self.refresh_templates, width=6)
+        self.template_label.grid(row=0, column=0, sticky="w", padx=(0, 12))
+        self.template_combo.grid(row=0, column=1, sticky="ew")
+        self.template_refresh.grid(row=0, column=2, padx=(8, 0))
+        template_bar.columnconfigure(1, weight=1)
+        self.input_controls.extend((self.template_combo, self.template_refresh))
+
+        self.draft_row = self.path_row(layout, 9, "剪映草稿目录", self.draft_root)
+        save_bar = ttk.Frame(layout)
+        save_bar.grid(row=10, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.save_label = ttk.Label(save_bar, text="保存方式")
+        self.save_label.grid(row=0, column=0, sticky="w", padx=(0, 12))
+        for value, (label, _) in SAVE_MODES.items():
+            button = ttk.Radiobutton(save_bar, text=label, value=value,
+                                     variable=self.save_mode, command=self.sync_mode)
+            button.grid(row=0, column=1 if value == "draft" else 2, sticky="w", padx=(0, 10))
+            self.input_controls.append(button)
+            self.save_buttons.append(button)
+        self.template_output = self.path_row(layout, 11, "导出文件夹", self.destination)
 
         bar = ttk.Frame(layout)
-        bar.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(18, 9))
+        bar.grid(row=12, column=0, columnspan=3, sticky="ew", pady=(18, 9))
         self.start = ttk.Button(bar, text="开始处理", command=self.submit)
         self.start.pack(side="left")
         self.open_folder = ttk.Button(bar, text="打开结果文件夹", command=self.show_result,
@@ -84,7 +116,7 @@ class Window:
         self.progress = ttk.Progressbar(bar, mode="indeterminate", length=142)
         self.progress.pack(side="right")
         ttk.Label(layout, textvariable=self.status, wraplength=600, justify="left").grid(
-            row=9, column=0, columnspan=3, sticky="w"
+            row=13, column=0, columnspan=3, sticky="w"
         )
 
         self.sync_mode()
@@ -111,26 +143,61 @@ class Window:
         self.input_controls.extend((entry, button))
         return text, entry, button
 
+    def refresh_templates(self):
+        try:
+            names = template_names(self.draft_root.get().strip())
+        except JobError as exc:
+            messagebox.showerror("读取草稿失败", str(exc), parent=self.root)
+            return
+        self.template_combo.configure(values=names)
+        if names and self.template.get() not in names:
+            self.template.set(names[0])
+        elif not names:
+            self.template.set("")
+
     def sync_mode(self):
         mode = self.mode.get()
+        template_mode = mode == "template"
         self.detail.set(MODES[mode][1])
-        for controls, visible in ((self.music_row, mode != "assets"), (self.output_row, mode != "draft"),
-                                  (self.draft_row, mode == "draft")):
+        for controls, visible in ((self.music_row, mode in ("mp4", "draft")),
+                                  (self.output_row, mode != "draft" and not template_mode),
+                                  (self.draft_row, mode == "draft" or template_mode),
+                                  (self.template_output, template_mode and self.save_mode.get() == "video")):
             for widget in controls:
                 if visible:
                     widget.grid()
                 else:
                     widget.grid_remove()
+        for widget in (self.template_label, self.template_combo, self.template_refresh,
+                       self.save_label, *self.save_buttons):
+            if template_mode:
+                widget.grid()
+            else:
+                widget.grid_remove()
+        if template_mode and not self.template_combo.cget("values"):
+            self.refresh_templates()
 
     def submit(self):
         mode = self.mode.get()
         video = self.video.get().strip()
         caption = self.caption.get("1.0", "end-1c")
-        music = self.music.get().strip() if mode != "assets" else None
-        output = (self.draft_root if mode == "draft" else self.destination).get().strip()
-        if not video or not caption.strip() or not output or (mode == "mp4" and not music):
-            self.status.set("请填写文案并选齐当前生成方式所需的文件和文件夹。")
-            return
+        draft_root = self.draft_root.get().strip()
+        if mode == "template":
+            output = draft_root
+            if not (video and draft_root and self.template.get()):
+                self.status.set("请选择短视频、剪映草稿目录和模板草稿。")
+                return
+            if self.save_mode.get() == "video" and not self.destination.get().strip():
+                self.status.set("请选择视频导出文件夹。")
+                return
+        else:
+            output = (draft_root if mode == "draft" else self.destination.get().strip())
+            if not video or not caption.strip() or not output or (mode == "mp4" and not self.music.get().strip()):
+                self.status.set("请填写文案并选齐当前生成方式所需的文件和文件夹。")
+                return
+        music = self.music.get().strip() if mode in ("mp4", "draft") else None
+        template = self.template.get() if mode == "template" else None
+        save_mode = self.save_mode.get() if mode == "template" else None
         self.busy = True
         self.result = None
         self.open_folder.configure(state="disabled")
@@ -140,11 +207,12 @@ class Window:
             widget.configure(state="disabled")
         self.progress.start(12)
         self.status.set("正在准备…")
-        Thread(target=self.run_job, args=(video, caption, mode, output, music), daemon=True).start()
+        Thread(target=self.run_job, args=(video, caption, mode, output, music, template, save_mode),
+               daemon=True).start()
 
-    def run_job(self, video, caption, mode, output, music):
+    def run_job(self, video, caption, mode, output, music, template, save_mode):
         try:
-            result = process(video, caption, mode, output, music,
+            result = process(video, caption, mode, output, music, template, save_mode,
                              status=lambda value: self.events.put(("progress", value)))
         except JobError as exc:
             self.events.put(("error", str(exc)))
@@ -176,6 +244,7 @@ class Window:
                     "mp4": "成片已导出。",
                     "draft": "草稿文件已生成。请重启剪映并在本地草稿中打开。",
                     "assets": "素材已生成。请在剪映分别导入循环视频和 SRT。",
+                    "template": "模板替换完成。",
                 }
                 self.status.set(messages[mode] + "\n" + self.result.name)
                 self.open_folder.configure(state="normal")

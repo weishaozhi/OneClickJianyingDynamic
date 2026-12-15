@@ -1,4 +1,4 @@
-"""Create a new editable Jianying draft without changing its template or index."""
+"""Create editable Jianying drafts, including template-based material replacement."""
 import json
 from pathlib import Path
 import tempfile
@@ -87,3 +87,67 @@ def create_draft(source, caption, video, plan, output, status, music=None):
     except (OSError, RuntimeError, ValueError) as exc:
         raise JobError(f"生成草稿失败。{exc}") from exc
     return destination
+
+
+def create_from_template(draft_root, template_name, source, output, status):
+    """Copy a template draft and replace only its video material, frame for frame."""
+    try:
+        import pyJianYingDraft as draft
+        from pyJianYingDraft.template_mode import ImportedMediaSegment
+    except ImportError as exc:
+        raise JobError("草稿组件未安装。请运行「Install-Draft-Support.cmd」后重试。") from exc
+
+    folder = Path(draft_root).resolve()
+    output = Path(output).resolve()
+    if not folder.is_dir() or not output.is_dir():
+        raise JobError("请选择有效的剪映草稿目录和输出文件夹。")
+    try:
+        folder_api = draft.DraftFolder(str(folder))
+        if not folder_api.has_draft(template_name):
+            raise JobError(f"草稿目录中没有名为「{template_name}」的模板。")
+        status("正在复制模板草稿…")
+        name = output_name("一键出片-模板")
+        script = folder_api.duplicate_as_template(template_name, name)
+        track = script.get_imported_track(draft.TrackType.video, index=0)
+        if not track.segments:
+            raise JobError("模板的视频轨没有片段。")
+        material = draft.VideoMaterial(str(source))
+        status("正在替换视频内容并对齐时间…")
+        source_id = material.material_id
+        expanded = []
+        for segment in track.segments:
+            start = segment.target_timerange.start
+            duration = segment.target_timerange.duration
+            offset = 0
+            while offset < duration:
+                length = min(material.duration, duration - offset)
+                if length <= 0:
+                    raise JobError("新视频没有可用的时长。")
+                data = dict(segment.raw_data)
+                data["material_id"] = source_id
+                data["target_timerange"] = {"start": start + offset, "duration": length}
+                data["source_timerange"] = {"start": 0, "duration": length}
+                expanded.append(ImportedMediaSegment(data))
+                offset += length
+        track.segments = expanded
+        script.add_material(material)
+        script.save()
+
+        project = folder / name
+        data = json.loads((project / "draft_content.json").read_text(encoding="utf-8-sig"))
+        tracks = [item.get("type") for item in data.get("tracks", [])]
+        replaced = [item for item in data.get("tracks", []) if item.get("type") == "video"][0]
+        paths = {str(item.get("path", "")).replace("\\", "/")
+                 for item in data.get("materials", {}).get("videos", [])
+                 if item.get("path")}
+        expected = str(source).replace("\\", "/")
+        if ("video" not in tracks or not replaced.get("segments")
+                or expected not in paths
+                or any(segment.get("material_id") != replaced["segments"][0].get("material_id")
+                       for segment in replaced["segments"])):
+            raise JobError("模板草稿的视频替换不完整。")
+        return project
+    except JobError:
+        raise
+    except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
+        raise JobError(f"替换模板视频失败。{exc}") from exc
