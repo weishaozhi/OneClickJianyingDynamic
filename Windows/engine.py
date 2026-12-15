@@ -313,12 +313,11 @@ def process(source, caption, mode, output, music=None, template=None, save_mode=
     plan = Timeline.from_duration(duration(info, video))
 
     if mode == "template":
-        from draft_export import create_from_template
-        draft = create_from_template(output, template, source, output, status)
-        if save_mode == "draft":
-            return draft
-        from jianying_export import export_draft
-        return export_draft(draft.name, output, status)
+        from semi_auto import create_semi_auto
+        draft_dir, replacement, name = create_semi_auto(
+            output, template, source, video, status)
+        status("草稿已复制。请在剪映中打开新草稿「" + name + "」并替换视频素材。")
+        return draft_dir
     if mode == "draft":
         from draft_export import create_draft
         return create_draft(source, caption, video, plan, output, status, music)

@@ -14,7 +14,7 @@ MODES = {
     "mp4": ("导出 MP4", "把文案和本地配乐加到成片，可直接使用。"),
     "draft": ("生成剪映草稿（预览）", "生成独立的视频和文字轨。可选填本地配乐，写入时长对齐的音频轨；不填时可在剪映曲库选歌。"),
     "assets": ("生成导入素材", "生成循环视频和 SRT 文案，可分别导入剪映继续编辑。"),
-    "template": ("模板替换视频", "以指定草稿为模板，只替换视频内容，保留音乐、转场、特效和文字。短视频循环、长视频截取以对齐时间。"),
+    "template": ("模板替换视频（半自动）", "自动复制加密模板草稿并按模板时长生成替换视频。你在剪映中打开新草稿，把视频素材换成「替换视频.mp4」并保存；音乐、转场、特效和文字全部保留。"),
 }
 SAVE_MODES = {
     "draft": ("保存为草稿", "生成新草稿，之后在剪映中打开。"),
@@ -164,8 +164,7 @@ class Window:
                     widget.grid()
                 else:
                     widget.grid_remove()
-        for widget in (self.template_label, self.template_combo, self.template_refresh,
-                       self.save_label, *self.save_buttons):
+        for widget in (self.template_label, self.template_combo, self.template_refresh):
             if template_mode:
                 widget.grid()
             else:
@@ -240,7 +239,7 @@ class Window:
                     "mp4": "成片已导出。",
                     "draft": "草稿文件已生成。请重启剪映并在本地草稿中打开。",
                     "assets": "素材已生成。请在剪映分别导入循环视频和 SRT。",
-                    "template": "模板替换完成。",
+                    "template": "新草稿已复制，替换视频已生成。请在剪映打开草稿后替换视频素材并保存。",
                 }
                 self.status.set(messages[mode] + "\n" + self.result.name)
                 self.open_folder.configure(state="normal")
