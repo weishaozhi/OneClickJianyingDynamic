@@ -7,18 +7,18 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import traceback
 
-from engine import default_draft_root, process, template_names
+from engine import JobError, default_draft_root, process, template_names
 
 
 MODES = {
     "mp4": ("导出 MP4", "把文案和本地配乐加到成片，可直接使用。"),
     "draft": ("生成剪映草稿（预览）", "生成独立的视频和文字轨。可选填本地配乐，写入时长对齐的音频轨；不填时可在剪映曲库选歌。"),
     "assets": ("生成导入素材", "生成循环视频和 SRT 文案，可分别导入剪映继续编辑。"),
-    "template": ("模板替换视频（半自动）", "自动复制加密模板草稿并按模板时长生成替换视频。你在剪映中打开新草稿，把视频素材换成「替换视频.mp4」并保存；音乐、转场、特效和文字全部保留。"),
+    "template": ("模板替换视频（自动操作剪映）", "复制加密模板草稿，自动操作剪映框选删除封面轨、磁吸粘贴铺满并切齐、加柔雅衔接转场后导出，保留音乐/特效/文字（FX/文案轨模板默认已锁定）。仅支持当前机器：剪映最大化、2560×1600；操作期间勿动鼠标键盘。"),
 }
 SAVE_MODES = {
     "draft": ("保存为草稿", "生成新草稿，之后在剪映中打开。"),
-    "video": ("保存为视频", "生成草稿后自动操作剪映导出 MP4。需要剪映专业版在前台，请勿操作鼠标键盘。"),
+    "video": ("保存为视频", "操作剪映逐段替换视频后自动导出 MP4。需要剪映专业版在前台且窗口最大化，请勿操作鼠标键盘。"),
 }
 VIDEO_TYPES = [("视频", "*.mp4 *.mov *.m4v *.mkv *.webm *.avi"), ("所有文件", "*.*")]
 AUDIO_TYPES = [("音频", "*.mp3 *.wav *.m4a *.aac *.flac *.aiff *.aif *.ogg"), ("所有文件", "*.*")]
@@ -169,6 +169,16 @@ class Window:
                 widget.grid()
             else:
                 widget.grid_remove()
+        for widget in self.save_buttons:
+            if template_mode:
+                widget.grid()
+            else:
+                widget.grid_remove()
+        if self.save_label.winfo_manager():
+            if template_mode:
+                self.save_label.grid()
+            else:
+                self.save_label.grid_remove()
         if template_mode and not self.template_combo.cget("values"):
             self.refresh_templates()
 
@@ -178,11 +188,11 @@ class Window:
         caption = self.caption.get("1.0", "end-1c")
         draft_root = self.draft_root.get().strip()
         if mode == "template":
-            output = draft_root
+            output = draft_root if self.save_mode.get() == "draft" else self.destination.get().strip()
             if not (video and draft_root and self.template.get()):
                 self.status.set("请选择短视频、剪映草稿目录和模板草稿。")
                 return
-            if self.save_mode.get() == "video" and not self.destination.get().strip():
+            if self.save_mode.get() == "video" and not output:
                 self.status.set("请选择视频导出文件夹。")
                 return
         else:
@@ -202,12 +212,14 @@ class Window:
             widget.configure(state="disabled")
         self.progress.start(12)
         self.status.set("正在准备…")
-        Thread(target=self.run_job, args=(video, caption, mode, output, music, template, save_mode),
+        Thread(target=self.run_job,
+               args=(video, caption, mode, output, music, template, save_mode, draft_root),
                daemon=True).start()
 
-    def run_job(self, video, caption, mode, output, music, template, save_mode):
+    def run_job(self, video, caption, mode, output, music, template, save_mode, draft_root):
         try:
             result = process(video, caption, mode, output, music, template, save_mode,
+                             draft_root=draft_root,
                              status=lambda value: self.events.put(("progress", value)))
         except JobError as exc:
             self.events.put(("error", str(exc)))
@@ -239,7 +251,7 @@ class Window:
                     "mp4": "成片已导出。",
                     "draft": "草稿文件已生成。请重启剪映并在本地草稿中打开。",
                     "assets": "素材已生成。请在剪映分别导入循环视频和 SRT。",
-                    "template": "新草稿已复制，替换视频已生成。请在剪映打开草稿后替换视频素材并保存。",
+                    "template": "模板替换完成。",
                 }
                 self.status.set(messages[mode] + "\n" + self.result.name)
                 self.open_folder.configure(state="normal")

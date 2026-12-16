@@ -193,8 +193,6 @@ def render(ffmpeg, ffprobe, source, info, video, plan, caption, music, music_tra
     timing = f"[0:v]trim=end_frame={plan.total_frames},settb=expr=1/30,setpts=N"
     graph = []
     if plan.cuts:
-        # Keep the temporal filter running continuously so it has the prior frames
-        # at each loop boundary. Select its output only across the cut.
         windows = "+".join(f"between(n,{cut},{cut + 2})" for cut in plan.cuts)
         graph.extend([timing + ",split[clean][sample]",
                       "[sample]tmix=frames=4:weights='1 2 4 8'[mixed]"])
@@ -244,13 +242,11 @@ def write_subtitles(caption, frames, destination):
     seconds, milliseconds = divmod(milliseconds, 1000)
     minutes, seconds = divmod(seconds, 60)
     end = f"00:{minutes:02d}:{seconds:02d},{milliseconds:03d}"
-    # Blank lines delimit subtitle blocks. Preserve the line with a non-breaking space.
     lines = "\n".join(line if line.strip() else "\u00a0" for line in caption.split("\n"))
     destination.write_text(f"1\n00:00:00,000 --> {end}\n{lines}\n\n", encoding="utf-8-sig")
 
 
 def template_names(draft_root):
-    """List local draft names in a Jianying draft directory."""
     folder = Path(draft_root).resolve() if draft_root else Path()
     if not folder.is_dir():
         return []
@@ -271,7 +267,6 @@ def template_names(draft_root):
 
 
 def default_draft_root():
-    """Find Jianying's configured local draft directory."""
     try:
         meta = (Path(os.environ.get("LOCALAPPDATA", "")) / "JianyingPro/User Data/Projects"
                 / "com.lveditor.draft/root_meta_info.json")
@@ -290,7 +285,7 @@ def output_name(prefix):
 
 
 def process(source, caption, mode, output, music=None, template=None, save_mode="draft",
-            status=lambda _: None):
+            draft_root=None, status=lambda _: None):
     source = Path(source).resolve()
     output = Path(output).resolve()
     music = Path(music).resolve() if music else None
@@ -310,14 +305,15 @@ def process(source, caption, mode, output, music=None, template=None, save_mode=
     video = stream(info, "video")
     if not video:
         raise JobError("这个文件没有可用的视频轨道。")
+    if mode == "template":
+        from template_gui import run_template
+        # GUI passes the export folder as `output` for save_mode=video and
+        # the draft root for save_mode=draft. The template workflow needs the
+        # draft root separately; never use `output` to locate the template.
+        root = Path(draft_root).resolve() if draft_root else output
+        return run_template(source, root, template, save_mode, output, status)
     plan = Timeline.from_duration(duration(info, video))
 
-    if mode == "template":
-        from semi_auto import create_semi_auto
-        draft_dir, replacement, name = create_semi_auto(
-            output, template, source, video, status)
-        status("草稿已复制。请在剪映中打开新草稿「" + name + "」并替换视频素材。")
-        return draft_dir
     if mode == "draft":
         from draft_export import create_draft
         return create_draft(source, caption, video, plan, output, status, music)
