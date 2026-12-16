@@ -13,7 +13,8 @@ from engine import JobError
 from gui_automation import GuiError
 
 
-def run_template(source, draft_root, template, save_mode, output, status):
+def run_template(source, draft_root, template, save_mode, output, status,
+                 timing_data=None):
     source = Path(source).resolve()
     draft_root = Path(draft_root).resolve()
     if not source.is_file():
@@ -30,7 +31,7 @@ def run_template(source, draft_root, template, save_mode, output, status):
     try:
         from template_m3 import run_m3
         return run_m3(source, draft_root, template, output_dir=export_dir,
-                      save_mode=save_mode, status=status)
+                      save_mode=save_mode, status=status, timing_data=timing_data)
     except GuiError as exc:
         raise JobError(str(exc)) from exc
     except JobError:

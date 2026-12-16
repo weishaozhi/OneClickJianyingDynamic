@@ -35,6 +35,7 @@ from pathlib import Path
 
 from gui_automation import User32, RECT, VK, COORDS, GuiError
 from semi_auto import clone_draft
+from m3_config import Timing, load_config
 
 BASE = Path(__file__).resolve().parent
 VK.setdefault("END", 0x23)
@@ -51,6 +52,18 @@ def _find_jianying_exe() -> str | None:
         if p.parent != root:
             return str(p)
     return str(cands[0]) if cands else None
+
+
+# Active timing configuration. GUI/run_m3 replace this with Timing(data).
+TIMING = Timing()
+
+
+def _enabled(key: str) -> bool:
+    return TIMING.enabled(key)
+
+
+def _wait(key: str) -> float:
+    return TIMING.wait(key)
 
 
 def _force_fg(api: User32) -> None:
@@ -77,7 +90,7 @@ def _force_fg(api: User32) -> None:
     u.SetForegroundWindow(ctypes.c_void_p(target))
     u.AttachThreadInput(cur, tgt, False)
     u.AttachThreadInput(cur, fgt, False)
-    time.sleep(0.8)
+    time.sleep(_wait('open_first_card') if _enabled('open_first_card') else 0)
 
 
 def _close_jianying(status) -> None:
@@ -165,10 +178,17 @@ def _token_of(source: Path) -> str:
 
 
 def step1_clone_and_open(api: User32, draft_root: Path, template: str, status):
-    _close_jianying(status)
+    if _enabled('close_jianying'):
+        _close_jianying(status)
+    else:
+        status("跳过：关闭剪映")
     dest, name = clone_draft(draft_root, template, status)
+    time.sleep(_wait('clone_draft'))
     status(f"已克隆副本：{name}")
-    _start_jianying(api, status)
+    if _enabled('start_jianying'):
+        _start_jianying(api, status)
+    else:
+        status("跳过：启动剪映")
     try:
         page = api.detect_page(BASE / "m3-page.png", timeout=10)
     except Exception:
@@ -181,8 +201,11 @@ def step1_clone_and_open(api: User32, draft_root: Path, template: str, status):
         # its thumbnail (first grid slot, calibrated on 2560x1600 maximized).
         cx, cy = 430, 950
         status(f"双击第一张草稿卡片（最新修改时间即副本） {(cx, cy)}")
-        api.click((cx, cy), double=True)
-        time.sleep(4)
+        if _enabled('open_first_card'):
+            api.click((cx, cy), double=True)
+            time.sleep(_wait('open_first_card'))
+        else:
+            status("跳过：打开第一张草稿卡")
         page = api.detect_page(BASE / "m3-editor.png", timeout=60)
         if page != "EDITOR":
             raise GuiError("副本草稿未打开进入编辑器。")
@@ -195,8 +218,11 @@ def step2_import(api: User32, source: Path, token: str, status) -> None:
     # locked and an empty cover track. Just import and drag in.
     status("封面轨模板为空，跳过清轨/锁轨，直接导入并复制")
     # Import the raw source file.
-    api.click((240, 155))
-    time.sleep(1.5)
+    if _enabled('import_media'):
+        api.click((240, 155))
+        time.sleep(_wait('import_media'))
+    else:
+        status('跳过：导入素材并等待对话框')
     try:
         api.wait_title("请选择媒体资源", 8)
     except Exception:
@@ -205,7 +231,7 @@ def step2_import(api: User32, source: Path, token: str, status) -> None:
     api.paste(str(source))
     time.sleep(0.5)
     api.click(COORDS["file_open"])
-    time.sleep(3.5)
+    time.sleep(_wait('open_file'))
     # Drag the imported thumbnail to the cover-track start.
     p = _shot(api, "m3-imported.png")
     rows = api.ocr_lines(p, "ocr.ps1")
@@ -219,7 +245,7 @@ def step2_import(api: User32, source: Path, token: str, status) -> None:
         drag_from = (250, 300)
     status(f"拖入素材 {drag_from} -> (320,{COVER_LABEL_Y})")
     api.drag(drag_from, (320, COVER_LABEL_Y))
-    time.sleep(2.5)
+    time.sleep(_wait('drag_to_cover'))
     _, cover, _ = _cover_runs(api, "m3-dragged.png")
     status(f"拖入后封面段：{cover}")
     if not cover:
@@ -316,7 +342,16 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     #      ~3s clip -> 10 clips (lands exactly, no trim).
     clip_seconds = _probe_duration(source) if source else 0.0
     if clip_seconds > 0 and template_seconds > 0:
+        # Always leave a real tail to cut: if ceil(template/clip) lands on
+        # the template length (or only overshoots by a frame or two), add
+        # one extra clip. Example: 1.67s x 18 = 30.06s would have almost no
+        # tail to select/split, so use 19 clips and cut back to 30s.
         clips_needed = max(1, math.ceil(template_seconds / clip_seconds))
+        total_seconds = clips_needed * clip_seconds
+        if total_seconds < template_seconds + 0.6:
+            clips_needed += 1
+            total_seconds = clips_needed * clip_seconds
+            status(f"临界长度补1段：{total_seconds:.2f}s 确保超过模板{template_seconds:.2f}s")
         pastes_needed = clips_needed - 1
         status(f"时长计算：模板~{template_seconds:.2f}s / 片段~{clip_seconds:.2f}s "
                f"= {clips_needed}段，拖入1段+粘贴{pastes_needed}次")
@@ -340,9 +375,12 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     hits = [(t, x, y) for t, x, y in rows if token in t and 1100 < y < 1300]
     cx = hits[0][1] + 40 if hits else (cover[0][0] + cover[0][1]) // 2
     api.click((cx, COVER_LABEL_Y))
-    time.sleep(0.6)
-    api.key("C", ctrl=True)
-    time.sleep(0.5)
+    time.sleep(_wait('copy_first_clip'))
+    if _enabled('copy_first_clip'):
+        api.key("C", ctrl=True)
+        time.sleep(_wait('copy_first_clip'))
+    else:
+        status('跳过：复制首段')
     # REQUIRED: move the playhead to the track end before pasting. Without
     # this, Ctrl+V pastes at the current playhead position (track start /
     # the just-clicked clip), so every paste stacks at the same spot instead
@@ -371,8 +409,11 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
         while pastes < pastes_needed:
             api.key("END")
             time.sleep(0.4)
-            api.key("V", ctrl=True)
-            time.sleep(0.9)
+            if _enabled('paste_clip'):
+                api.key("V", ctrl=True)
+                time.sleep(_wait('paste_clip'))
+            else:
+                status('跳过：粘贴片段')
             pastes += 1
             _, cover, _ = _cover_runs(api, f"m3-fill-{pastes}.png")
             cover_end = cover[-1][1] if cover else 0
@@ -385,7 +426,7 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     # which previously caused a spurious extra paste. Measurements below are
     # logging only.
     if pastes_needed is not None:
-        time.sleep(2.0)
+        time.sleep(_wait('fill_settle'))
         _, cover, _ = _cover_runs(api, "m3-fill-final.png")
         cover_end = cover[-1][1] if cover else cover_end
         status(f"按时长粘贴完成：共{pastes}次（应为{pastes_needed}次）"
@@ -393,8 +434,11 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     else:
         # No duration available: fall back to pixel-based pasting.
         while cover_end < fill_end - 8 and pastes < 40:
-            api.key("V", ctrl=True)
-            time.sleep(0.9)
+            if _enabled('paste_clip'):
+                api.key("V", ctrl=True)
+                time.sleep(_wait('paste_clip'))
+            else:
+                status('跳过：补粘贴片段')
             pastes += 1
             _, cover, _ = _cover_runs(api, f"m3-fill-extra-{pastes}.png")
             cover_end = cover[-1][1] if cover else 0
@@ -412,7 +456,11 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
                f"vs 模板{template_seconds:.2f}s -> {'需要截取' if need_trim else '齐平不截取'}")
     else:
         need_trim = True
-    seek_x = _seek_ruler_seconds(api, seek_target, guess_30, status)
+    if _enabled('seek_target'):
+        seek_x = _seek_ruler_seconds(api, seek_target, guess_30, status)
+    else:
+        status('跳过：标尺时间码定位，使用估算像素点')
+        seek_x = int(round(guess_30))
     if not need_trim:
         status(f"终点齐平（cover_end={cover_end} 30s切点x={seek_x}），按时长判定不截取")
         status("步骤3完成：磁吸铺满，齐平不截取")
@@ -426,21 +474,32 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     if not (cover_start + 200 < seek_x < cover_end - 5) or abs(seek_x - guess_30) > 300:
         status(f"警告：标定切分点不可信 seek_x={seek_x} guess_30={guess_30} "
                f"cover=[{cover_start},{cover_end}]，回退到估算点重新标定")
-        seek_x = _seek_ruler_seconds(api, seek_target, guess_30, status)
+        if _enabled('seek_target'):
+            seek_x = _seek_ruler_seconds(api, seek_target, guess_30, status)
+        else:
+            seek_x = int(round(guess_30))
         if not (cover_start + 200 < seek_x < cover_end - 5) or abs(seek_x - guess_30) > 300:
             seek_x = max(cover_start + 201, min(guess_30, cover_end - 6))
             status(f"再次标定仍不可信，最终回退估算切分点 x={seek_x}")
     status(f"终点超出（cover_end={cover_end} > 30s切点x={seek_x}），Ctrl+B切尾")
-    api.key("B", ctrl=True)
-    time.sleep(1.0)
-    # Delete only the RIGHT segment: click just right of the split point
-    # (not the midpoint to cover_end, which is unsafe if seek_x is off).
+    if _enabled('split_clip'):
+        api.key("B", ctrl=True)
+        time.sleep(_wait('split_clip'))
+    else:
+        status('跳过：Ctrl+B切分')
+    # Delete only the RIGHT segment: click just right of the split point.
     del_x = min(seek_x + 40, cover_end - 10)
     status(f"点击切分点右侧尾段 {(del_x, COVER_Y)} 删除")
-    api.click((del_x, COVER_Y))
-    time.sleep(0.8)
-    api.key("DELETE")
-    time.sleep(1.2)
+    if _enabled('select_tail'):
+        api.click((del_x, COVER_Y))
+        time.sleep(_wait('select_tail'))
+    else:
+        status('跳过：选中右侧尾段')
+    if _enabled('delete_tail'):
+        api.key("DELETE")
+        time.sleep(_wait('delete_tail'))
+    else:
+        status('跳过：删除尾段')
     _, cover, music = _cover_runs(api, "m3-trimmed.png")
     new_end = cover[-1][1] if cover else 0
     # Validate against the calibrated split x (the ruler's 30s tick), NOT the
@@ -459,14 +518,20 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
 def step4_transition(api: User32, transition: str, status,
                      search_wait: float = 3.0) -> None:
     from PIL import Image
-    api.click((417, 102))  # 转场 panel
-    time.sleep(1.5)
-    api.click((450, 155))  # search box
-    time.sleep(0.6)
-    api.paste(transition)
-    time.sleep(0.5)
-    api.key("ENTER")       # search only takes effect after ENTER
-    time.sleep(search_wait)  # results need ~3s to load
+    if _enabled('open_transition'):
+        api.click((417, 102))  # 转场 panel
+        time.sleep(_wait('open_transition'))
+    else:
+        status('跳过：打开转场面板')
+    if _enabled('transition_search'):
+        api.click((450, 155))  # search box
+        time.sleep(_wait('transition_search'))
+        api.paste(transition)
+        time.sleep(_wait('transition_search'))
+        api.key("ENTER")
+        time.sleep(_wait('transition_results'))
+    else:
+        status('跳过：转场搜索')  # results need ~3s to load
     p = _shot(api, "m3-trans-panel.png")
     im = Image.open(p).convert("RGB")
     # First result card: first wide bright run on the thumbnail row.
@@ -485,7 +550,7 @@ def step4_transition(api: User32, transition: str, status,
     seam_x = clip_runs[0][1] + 2 if clip_runs else 485
     status(f"拖转场 {first_card} -> 第一接缝 {(seam_x, COVER_Y)}")
     api.drag(first_card, (seam_x, COVER_Y))
-    time.sleep(2.0)
+    time.sleep(_wait('drag_transition'))
     p = _shot(api, "m3-trans-dragged.png")
     im = Image.open(p).convert("RGB")
     # Confirm the repeat-frame dialog if present (wide cyan button, dialog zone).
@@ -504,12 +569,18 @@ def step4_transition(api: User32, transition: str, status,
                 rs = None
     if best:
         cx = best[0] + best[2] // 2
-        api.click((cx, best[1]))
-        time.sleep(1.5)
+        if _enabled('confirm_dialog'):
+            api.click((cx, best[1]))
+            time.sleep(_wait('confirm_dialog'))
+        else:
+            status('跳过：确认重复帧提示')
         status(f"确认重复帧提示 {(cx, best[1])}")
     # Select the seam's transition, then 应用全部.
-    api.click((seam_x, 1210))
-    time.sleep(1.2)
+    if _enabled('select_seam'):
+        api.click((seam_x, 1210))
+        time.sleep(_wait('select_seam'))
+    else:
+        status('跳过：选中接缝转场')
     p = _shot(api, "m3-seam-selected.png")
     im = Image.open(p).convert("RGB")
     crop = im.crop((2000, 650, 2560, 1150))
@@ -524,8 +595,11 @@ def step4_transition(api: User32, transition: str, status,
     else:
         bx, by = 2474, 809  # calibrated fallback
     status(f"点击应用全部 {(bx, by)}")
-    api.click((bx, by))
-    time.sleep(2.5)
+    if _enabled('apply_all'):
+        api.click((bx, by))
+        time.sleep(_wait('apply_all'))
+    else:
+        status('跳过：应用全部')
     _shot(api, "m3-applied.png")
     status("步骤4完成：转场已应用到全部接缝")
 
@@ -536,8 +610,11 @@ def step5_export(api: User32, output_dir: Path, status,
     _force_fg(api)
     output_dir = Path(output_dir)
     baseline = {p for p in output_dir.glob("*.mp4")} if output_dir.exists() else set()
-    api.click(COORDS["export_button"])
-    time.sleep(2.5)
+    if _enabled('open_export'):
+        api.click(COORDS["export_button"])
+        time.sleep(_wait('open_export'))
+    else:
+        status('跳过：打开导出对话框')
     p = _shot(api, "m3-exp-dialog.png")
     im = Image.open(p).convert("RGB")
     runs = [r for r in _cyan_runs(im) if r[0] > 1000]
@@ -547,12 +624,15 @@ def step5_export(api: User32, output_dir: Path, status,
     else:
         cx, cy = COORDS["export_confirm"]
     status(f"点击导出确认 {(cx, cy)}")
-    api.click((cx, cy))
-    time.sleep(2)
+    if _enabled('confirm_export'):
+        api.click((cx, cy))
+        time.sleep(_wait('confirm_export'))
+    else:
+        status('跳过：确认导出')
     start = time.time()
     close_xy = None
     while time.time() - start < max(export_wait, 3):
-        time.sleep(3)
+        time.sleep(_wait('export_poll'))
         p = _shot(api, "m3-exp-wait.png")
         rows = api.ocr_lines(p, "ocr_region.ps1")
         hits = [r for r in rows if "关闭" in r[0]]
@@ -563,8 +643,11 @@ def step5_export(api: User32, output_dir: Path, status,
     if close_xy is None:
         close_xy = (1683, 1149)  # calibrated 关闭 button on the completion dialog
     status(f"点击关闭 {close_xy}")
-    api.click(close_xy)
-    time.sleep(2.5)
+    if _enabled('close_export'):
+        api.click(close_xy)
+        time.sleep(_wait('close_export'))
+    else:
+        status('跳过：关闭导出完成对话框')
     # Return to the home page via the top-left menu.
     _force_fg(api)
     try:
@@ -572,10 +655,13 @@ def step5_export(api: User32, output_dir: Path, status,
     except Exception:
         page = "?"
     if page != "HOME":
-        api.click(COORDS["menu"])
-        time.sleep(1.2)
-        api.click(COORDS["return_home"])
-        time.sleep(2.5)
+        if _enabled('return_home'):
+            api.click(COORDS["menu"])
+            time.sleep(_wait('return_home'))
+            api.click(COORDS["return_home"])
+            time.sleep(_wait('return_home'))
+        else:
+            status('跳过：返回首页')
         try:
             page = api.detect_page(BASE / "m3-home.png", timeout=10)
         except Exception:
@@ -608,7 +694,9 @@ def step5_export(api: User32, output_dir: Path, status,
 
 def run_m3(source, draft_root, template, output_dir=None, save_mode="video",
            status=print, transition: str = "柔雅衔接", export_wait: float = 15.0,
-           search_wait: float = 3.0):
+           search_wait: float = 3.0, timing_data: dict | None = None):
+    global TIMING
+    TIMING = Timing(timing_data or load_config())
     source = Path(source).resolve()
     draft_root = Path(draft_root).resolve()
     if not source.is_file():

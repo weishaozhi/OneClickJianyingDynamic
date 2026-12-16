@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 import traceback
 
 from engine import JobError, default_draft_root, process, template_names
+from m3_config import OPERATIONS, STEP_KEYS, load_config, save_config
 
 
 MODES = {
@@ -28,7 +29,7 @@ class Window:
         self.root = root
         root.title("剪映一键出片动态版 · Windows")
         root.minsize(670, 560)
-        root.geometry("760x640")
+        root.geometry("760x1000")
         if os.name == "nt":
             import ctypes
             try:
@@ -51,6 +52,8 @@ class Window:
         self.busy = False
         self.result = None
         self.input_controls = []
+        self.config_data = load_config()
+        self.config_vars = {}
         self.style = ttk.Style(root)
         if "vista" in self.style.theme_names():
             self.style.theme_use("vista")
@@ -108,8 +111,13 @@ class Window:
             self.save_buttons.append(button)
         self.template_output = self.path_row(layout, 11, "导出文件夹", self.destination)
 
+        config_box = ttk.LabelFrame(layout, text="自动化操作配置（勾选=执行，等待=操作后毫秒）")
+        config_box.grid(row=12, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        config_box.columnconfigure(1, weight=1)
+        self.build_config_panel(config_box)
+
         bar = ttk.Frame(layout)
-        bar.grid(row=12, column=0, columnspan=3, sticky="ew", pady=(18, 9))
+        bar.grid(row=13, column=0, columnspan=3, sticky="ew", pady=(18, 9))
         self.start = ttk.Button(bar, text="开始处理", command=self.submit)
         self.start.pack(side="left")
         self.open_folder = ttk.Button(bar, text="打开结果文件夹", command=self.show_result,
@@ -118,7 +126,7 @@ class Window:
         self.progress = ttk.Progressbar(bar, mode="indeterminate", length=142)
         self.progress.pack(side="right")
         ttk.Label(layout, textvariable=self.status, wraplength=600, justify="left").grid(
-            row=13, column=0, columnspan=3, sticky="w"
+            row=14, column=0, columnspan=3, sticky="w"
         )
 
         self.sync_mode()
@@ -144,6 +152,55 @@ class Window:
         button.grid(row=row, column=2, padx=(8, 0), pady=4)
         self.input_controls.extend((entry, button))
         return text, entry, button
+
+    def build_config_panel(self, parent):
+        labels = {key: label for key, label, _ in OPERATIONS}
+        row = 0
+        for step, keys in STEP_KEYS.items():
+            ttk.Label(parent, text=step, font=("Microsoft YaHei UI", 9, "bold")).grid(
+                row=row, column=0, sticky="w", padx=(8, 6), pady=(6, 2))
+            row += 1
+            for key in keys:
+                item = self.config_data["operations"][key]
+                enabled = tk.BooleanVar(value=bool(item.get("enabled", True)))
+                wait = tk.StringVar(value=str(int(item.get("wait_ms", 0))))
+                self.config_vars[key] = (enabled, wait)
+                ttk.Checkbutton(parent, text=labels[key], variable=enabled).grid(
+                    row=row, column=0, sticky="w", padx=(16, 6), pady=1)
+                ttk.Entry(parent, textvariable=wait, width=8).grid(
+                    row=row, column=1, sticky="w", pady=1)
+                ttk.Label(parent, text="ms").grid(row=row, column=2, sticky="w")
+                row += 1
+        buttons = ttk.Frame(parent)
+        buttons.grid(row=row, column=0, columnspan=3, sticky="w", padx=16, pady=(8, 6))
+        ttk.Button(buttons, text="保存配置", command=self.save_config).pack(side="left")
+        ttk.Button(buttons, text="恢复默认", command=self.reset_config).pack(side="left", padx=(8, 0))
+
+    def collect_config(self):
+        for key, (enabled, wait) in self.config_vars.items():
+            item = self.config_data["operations"][key]
+            item["enabled"] = bool(enabled.get())
+            try:
+                item["wait_ms"] = max(0, int(wait.get()))
+            except (TypeError, ValueError):
+                item["wait_ms"] = 0
+                wait.set("0")
+        return self.config_data
+
+    def save_config(self):
+        save_config(self.collect_config())
+        self.status.set("自动化操作配置已保存。")
+
+    def reset_config(self):
+        from m3_config import DEFAULT_CONFIG
+        import copy
+        self.config_data = copy.deepcopy(DEFAULT_CONFIG)
+        for key, item in self.config_data["operations"].items():
+            if key in self.config_vars:
+                self.config_vars[key][0].set(item["enabled"])
+                self.config_vars[key][1].set(str(item["wait_ms"]))
+        save_config(self.config_data)
+        self.status.set("自动化操作配置已恢复默认。")
 
     def refresh_templates(self):
         names = template_names(self.draft_root.get().strip())
@@ -218,14 +275,15 @@ class Window:
             widget.configure(state="disabled")
         self.progress.start(12)
         self.status.set("正在准备…")
+        timing_data = self.collect_config() if mode == "template" else None
         Thread(target=self.run_job,
-               args=(video, caption, mode, output, music, template, save_mode, draft_root),
+               args=(video, caption, mode, output, music, template, save_mode, draft_root, timing_data),
                daemon=True).start()
 
-    def run_job(self, video, caption, mode, output, music, template, save_mode, draft_root):
+    def run_job(self, video, caption, mode, output, music, template, save_mode, draft_root, timing_data):
         try:
             result = process(video, caption, mode, output, music, template, save_mode,
-                             draft_root=draft_root,
+                             draft_root=draft_root, timing_data=timing_data,
                              status=lambda value: self.events.put(("progress", value)))
         except JobError as exc:
             self.events.put(("error", str(exc)))

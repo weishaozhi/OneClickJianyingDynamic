@@ -285,7 +285,7 @@ def output_name(prefix):
 
 
 def process(source, caption, mode, output, music=None, template=None, save_mode="draft",
-            draft_root=None, status=lambda _: None):
+            draft_root=None, timing_data=None, status=lambda _: None):
     source = Path(source).resolve()
     output = Path(output).resolve()
     music = Path(music).resolve() if music else None
@@ -311,7 +311,8 @@ def process(source, caption, mode, output, music=None, template=None, save_mode=
         # the draft root for save_mode=draft. The template workflow needs the
         # draft root separately; never use `output` to locate the template.
         root = Path(draft_root).resolve() if draft_root else output
-        return run_template(source, root, template, save_mode, output, status)
+        return run_template(source, root, template, save_mode, output, status,
+                            timing_data=timing_data)
     plan = Timeline.from_duration(duration(info, video))
 
     if mode == "draft":
