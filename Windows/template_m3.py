@@ -413,11 +413,27 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
         status(f"终点齐平（cover_end={cover_end} 30s切点x={seek_x}），按时长判定不截取")
         status("步骤3完成：磁吸铺满，齐平不截取")
         return
+    # Hard guard (2026-12-16 incident): an OCR-misread timecode once drove
+    # seek_x to x=280 (track start), so Ctrl+B split at the head and the
+    # "right segment" delete removed a middle clip -- 7 clips instead of 8,
+    # cover track ending ~3.4s short. The split point must lie inside the
+    # filled cover, in its tail region, near the pixel-estimated 30s point.
+    cover_start = cover[0][0] if cover else 270
+    if not (cover_start + 200 < seek_x < cover_end - 5) or abs(seek_x - guess_30) > 300:
+        status(f"警告：标定切分点不可信 seek_x={seek_x} guess_30={guess_30} "
+               f"cover=[{cover_start},{cover_end}]，回退到估算点重新标定")
+        seek_x = _seek_ruler_seconds(api, seek_target, guess_30, status)
+        if not (cover_start + 200 < seek_x < cover_end - 5) or abs(seek_x - guess_30) > 300:
+            seek_x = max(cover_start + 201, min(guess_30, cover_end - 6))
+            status(f"再次标定仍不可信，最终回退估算切分点 x={seek_x}")
     status(f"终点超出（cover_end={cover_end} > 30s切点x={seek_x}），Ctrl+B切尾")
     api.key("B", ctrl=True)
     time.sleep(1.0)
-    # Delete only the RIGHT segment (right of the split point).
-    api.click(((seek_x + cover_end) // 2, COVER_Y))
+    # Delete only the RIGHT segment: click just right of the split point
+    # (not the midpoint to cover_end, which is unsafe if seek_x is off).
+    del_x = min(seek_x + 40, cover_end - 10)
+    status(f"点击切分点右侧尾段 {(del_x, COVER_Y)} 删除")
+    api.click((del_x, COVER_Y))
     time.sleep(0.8)
     api.key("DELETE")
     time.sleep(1.2)
