@@ -509,14 +509,9 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
         time.sleep(_wait('split_clip'))
     else:
         status('跳过：Ctrl+B切分')
-    # Delete only the RIGHT segment: click just right of the split point.
-    del_x = min(seek_x + 40, cover_end - 10)
-    status(f"点击切分点右侧尾段 {(del_x, COVER_Y)} 删除")
-    if _enabled('select_tail'):
-        api.click((del_x, COVER_Y))
-        time.sleep(_wait('select_tail'))
-    else:
-        status('跳过：选中右侧尾段')
+    # Delete the selected tail directly. The previous extra click to the
+    # right of the split point is intentionally removed: it reselected the
+    # wrong clip in past runs. Ctrl+B leaves the tail selected in Jianying.
     if _enabled('delete_tail'):
         api.key("DELETE")
         time.sleep(_wait('delete_tail'))
