@@ -363,43 +363,40 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     if not cover:
         raise GuiError("封面轨没有第一段，无法磁吸粘贴。")
 
-    # Pixel measurement before any paste. The first dragged clip is visibly
-    # wider than pasted clips, so count by EP (effective pitch) measured from
-    # the first paste, not by the initial dragged width.
-    start_before = cover[0][0]
-    end_before = cover[-1][1]
+    # Pure pixel logic: cover track must reach the template's 30s pixel end.
+    # No ffprobe, no ruler calibration, no timecode OCR.
+    cover_start = cover[0][0]
     target_x = music[-1][1] if music else 2050
+    status(f"像素目标：首段起点={cover_start} 30s终点={target_x}")
+
+    # Select and copy the dragged first clip.
+    rows = api.ocr_lines(p, "ocr.ps1")
+    hits = [(t, x, y) for t, x, y in rows if token in t and 1100 < y < 1300]
+    cx = hits[0][1] + 40 if hits else (cover[0][0] + cover[0][1]) // 2
+    api.click((cx, COVER_LABEL_Y))
+    time.sleep(_wait('copy_first_clip'))
     if _enabled('copy_first_clip'):
-        rows = api.ocr_lines(p, "ocr.ps1")
-        hits = [(t, x, y) for t, x, y in rows if token in t and 1100 < y < 1300]
-        cx = hits[0][1] + 40 if hits else (cover[0][0] + cover[0][1]) // 2
-        api.click((cx, COVER_LABEL_Y))
-        time.sleep(_wait('copy_first_clip'))
         api.key("C", ctrl=True)
         time.sleep(_wait('copy_first_clip'))
     else:
         status('跳过：复制首段')
 
-    # Paste once to expose the effective pasted-clip pitch.
+    # Paste once, then measure the actual advance of the track end.
     api.key("END")
     time.sleep(0.7)
     api.key("V", ctrl=True)
     time.sleep(_wait('paste_clip'))
     _, cover, _ = _cover_runs(api, "m3-fill-1.png")
-    cover_end = cover[-1][1] if cover else end_before
-    status(f"首段像素=[{start_before},{end_before}] 首粘贴后段=[{cover[0][0] if cover else 0},{cover_end}] 目标={target_x}")
-    if len(cover) >= 2:
-        pitch_px = max(1, cover[1][0] - cover[0][0])
-    else:
-        pitch_px = max(1, cover_end - cover[-1][0]) if cover else max(1, end_before - start_before + 1)
-    target_px = max(1, target_x - cover[0][0] if cover else target_x - start_before)
-    clips_needed = max(2, math.ceil(target_px / pitch_px))
-    pastes_needed = clips_needed - 2
-    status(f"像素计算：有效段距={pitch_px}px 30s长度={target_px}px "
-           f"= {clips_needed}段，已粘贴1次，还需粘贴{pastes_needed}次")
+    cover_end = cover[-1][1] if cover else cover[0][1]
+    advance = max(1, cover_end - cover_start)
+    expected = max(1, math.ceil((target_x - cover_start) / advance))
+    status(f"首粘贴推进={advance}px 预计总段数={expected}")
 
     pastes = 1
-    while pastes < clips_needed - 1:
+    max_pastes = max(2, expected + 2)
+    while pastes < max_pastes:
+        if cover_end >= target_x - 8:
+            break
         _check_abort(status)
         api.key("END")
         time.sleep(0.4)
@@ -408,15 +405,19 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
         pastes += 1
         _, cover, _ = _cover_runs(api, f"m3-fill-{pastes}.png")
         cover_end = cover[-1][1] if cover else 0
-        status(f"粘贴 {pastes}/{clips_needed - 1}: cover_end={cover_end} 段数={len(cover)}")
+        status(f"粘贴 {pastes}: cover_end={cover_end} 目标={target_x} 段数={len(cover)}")
 
     time.sleep(_wait('fill_settle'))
     _, cover, _ = _cover_runs(api, "m3-fill-final.png")
     cover_end = cover[-1][1] if cover else cover_end
+    status(f"按像素粘贴完成：共{pastes}次 cover_end={cover_end} 目标={target_x}")
 
-    # Direct cut: no ruler seek, no timecode OCR, no post-split click.
-    seek_x = int(round(target_x))
-    status(f"直接切尾：cover_end={cover_end} 切点x={seek_x}")
+    # Direct cut: click the actual ruler target is intentionally omitted.
+    # Ctrl+B splits at the current playhead; the timeline was left at the end
+    # after the final paste, so select the template pixel endpoint first.
+    api.click((target_x, 910))
+    time.sleep(_wait('seek_target'))
+    status(f"直接切尾：cover_end={cover_end} 切点x={target_x}")
     if _enabled('split_clip'):
         api.key("B", ctrl=True)
         time.sleep(_wait('split_clip'))
@@ -426,7 +427,7 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
 
     _, cover, _ = _cover_runs(api, "m3-trimmed.png")
     new_end = cover[-1][1] if cover else 0
-    status(f"切尾后封面终点={new_end} 切点x={seek_x}")
+    status(f"切尾后封面终点={new_end} 切点x={target_x}")
     status("步骤3完成：磁吸铺满并直接切齐模板终点")
 
 def step4_transition(api: User32, transition: str, status,
