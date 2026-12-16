@@ -155,10 +155,13 @@ def _cyan_runs(im, y0: int = 0, y1: int = 1600):
 
 
 def _token_of(source: Path) -> str:
-    """Short OCR-friendly token of the source file, e.g. IMG_2981 -> 2981."""
+    """Short OCR-friendly token of the source file, e.g. IMG_2981 -> 2981,
+    IMG_2983_1 -> 2983 (longest digit run, not a trailing _1 suffix)."""
     stem = source.stem
-    m = re.search(r"(\d{3,})$", stem)
-    return m.group(1) if m else stem
+    runs = re.findall(r"\d{3,}", stem)
+    if runs:
+        return max(runs, key=len)
+    return stem
 
 
 def step1_clone_and_open(api: User32, draft_root: Path, template: str, status):
@@ -211,7 +214,9 @@ def step2_import(api: User32, source: Path, token: str, status) -> None:
         _, mx, my = imp[0]
         drag_from = (mx, max(120, my - 70))
     else:
-        drag_from = (440, 293)  # calibrated first-thumbnail spot
+        # First imported thumbnail: label at ~(200-310, 365), thumbnail
+        # centre above it. (440,293) missed it and dragged empty panel.
+        drag_from = (250, 300)
     status(f"拖入素材 {drag_from} -> (320,{COVER_LABEL_Y})")
     api.drag(drag_from, (320, COVER_LABEL_Y))
     time.sleep(2.5)
@@ -230,6 +235,8 @@ def _read_playhead_seconds(api: User32, status) -> float | None:
         if 780 < y < 830 and 900 < x < 1350:
             norm = (t.replace("：", ":").replace("℃", ":").replace("佣", "00:")
                     .replace(" ", ""))
+            while "::" in norm:
+                norm = norm.replace("::", ":")
             texts.append(norm)
     for norm in texts:
         m = re.search(r"(\d{1,2}):(\d{2}):(\d{2})(?::(\d{2}))?", norm)
@@ -253,15 +260,22 @@ def _seek_ruler_seconds(api: User32, target_seconds: float, guess_x: int,
     """
     x = int(guess_x)
     px_per_sec = None
+    best_x, best_err = x, float("inf")
     for attempt in range(5):
         api.click((x, ruler_y))
         time.sleep(0.8)
         cur = _read_playhead_seconds(api, status)
-        if cur is None:
+        # Reject implausible OCR reads (e.g. "00::00:30:20" parsed as hours)
+        if cur is None or cur < 0 or cur > max(target_seconds * 3, target_seconds + 60):
+            status(f"标定{attempt+1}: 时间码不可信 cur={cur}，保持 x={x}")
             if px_per_sec is None:
                 px_per_sec = 60.0
+            x = int(round(x + 60))
+            x = max(280, min(2500, x))
             continue
         err = target_seconds - cur
+        if abs(err) < best_err:
+            best_err, best_x = abs(err), x
         status(f"标定{attempt+1}: x={x} t={cur:.2f}s err={err:+.2f}s px/s={px_per_sec}")
         if abs(err) <= 0.15:
             return x
@@ -269,7 +283,10 @@ def _seek_ruler_seconds(api: User32, target_seconds: float, guess_x: int,
             px_per_sec = max(10.0, (x - 300) / max(cur, 0.1))
         x = int(round(x + err * px_per_sec))
         x = max(280, min(2500, x))
-    status(f"标定结束（未达0.15s容差），用最后x={x}切分")
+    if best_err != float("inf"):
+        status(f"标定结束（未达0.15s容差），用最佳x={best_x}（err={best_err:.2f}s）切分")
+        return best_x
+    status(f"标定结束（无可信时间码），用最后估算x={x}切分")
     return x
 
 
@@ -551,13 +568,20 @@ def step5_export(api: User32, output_dir: Path, status,
         for f in (output_dir.glob("*.mp4") if output_dir.exists() else []):
             if f in baseline:
                 continue
-            size = f.stat().st_size
+            try:
+                size = f.stat().st_size
+            except OSError:
+                continue
             prev = stable.get(f)
+            # stable[f] holds (size, first_seen_at_this_size). It must NOT be
+            # refreshed every poll, or the >=4s check can never pass once the
+            # file stops growing and the loop spins until timeout.
             if prev and prev[0] == size and time.time() - prev[1] >= 4:
                 status(f"导出完成：{f.name} ({size} bytes)")
                 status("步骤5完成")
                 return f
-            stable[f] = (size, time.time())
+            if not prev or prev[0] != size:
+                stable[f] = (size, time.time())
         time.sleep(1)
     raise GuiError(f"等待导出文件超时（{output_dir}）。请检查剪映导出进度。")
 
