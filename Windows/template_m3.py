@@ -253,40 +253,44 @@ def _read_playhead_seconds(api: User32, status) -> float | None:
 
 def _seek_ruler_seconds(api: User32, target_seconds: float, guess_x: int,
                         status, ruler_y: int = 910) -> int:
-    """Click the ruler so the playhead lands on target_seconds (~30s mark).
+    """Click the ruler once at the precomputed target x, then verify.
 
-    Feedback calibration: click, read the playhead timecode, correct x by
-    (target - current) * px_per_sec, repeat until within 0.15s.
+    Previous feedback loop clicked 27s -> 30s -> 29s while calibrating and
+    could return a 29s split point, cutting one clip short. The x is already
+    computed from segment pitch (65 px/s here), so click it once. Only a
+    small correction is allowed, and it is accepted only if a fresh read
+    confirms the playhead is within tolerance of the target.
     """
     x = int(guess_x)
-    px_per_sec = None
-    best_x, best_err = x, float("inf")
-    for attempt in range(5):
-        api.click((x, ruler_y))
-        time.sleep(0.8)
-        cur = _read_playhead_seconds(api, status)
-        # Reject implausible OCR reads (e.g. "00::00:30:20" parsed as hours)
-        if cur is None or cur < 0 or cur > max(target_seconds * 3, target_seconds + 60):
-            status(f"标定{attempt+1}: 时间码不可信 cur={cur}，保持 x={x}")
-            if px_per_sec is None:
-                px_per_sec = 60.0
-            x = int(round(x + 60))
-            x = max(280, min(2500, x))
-            continue
-        err = target_seconds - cur
-        if abs(err) < best_err:
-            best_err, best_x = abs(err), x
-        status(f"标定{attempt+1}: x={x} t={cur:.2f}s err={err:+.2f}s px/s={px_per_sec}")
-        if abs(err) <= 0.15:
-            return x
-        if px_per_sec is None:
-            px_per_sec = max(10.0, (x - 300) / max(cur, 0.1))
-        x = int(round(x + err * px_per_sec))
-        x = max(280, min(2500, x))
-    if best_err != float("inf"):
-        status(f"标定结束（未达0.15s容差），用最佳x={best_x}（err={best_err:.2f}s）切分")
-        return best_x
-    status(f"标定结束（无可信时间码），用最后估算x={x}切分")
+    api.click((x, ruler_y))
+    time.sleep(0.8)
+    cur = _read_playhead_seconds(api, status)
+    plausible = cur is not None and 0 <= cur <= max(target_seconds * 1.25, target_seconds + 10)
+    if plausible and abs(target_seconds - cur) <= 0.15:
+        status(f"标定完成：一次命中 x={x} t={cur:.2f}s")
+        return x
+    # One bounded correction only. Estimate px/s from where the first click
+    # landed, but never jump far away from the precomputed x.
+    if plausible:
+        px_per_sec = max(10.0, (x - 270) / max(cur, 0.1))
+        corrected = int(round(x + (target_seconds - cur) * px_per_sec))
+        corrected = max(x - 120, min(x + 120, corrected))
+    else:
+        status(f"首次时间码不可信 cur={cur}，微小右移试探")
+        corrected = min(x + 20, 2500)
+    api.click((corrected, ruler_y))
+    time.sleep(0.8)
+    cur2 = _read_playhead_seconds(api, status)
+    ok2 = cur2 is not None and 0 <= cur2 <= max(target_seconds * 1.25, target_seconds + 10)
+    if ok2 and abs(target_seconds - cur2) <= 0.25:
+        status(f"标定完成：微调命中 x={corrected} t={cur2:.2f}s")
+        return corrected
+    err2 = abs(target_seconds - cur2) if ok2 else float("inf")
+    err1 = abs(target_seconds - cur) if plausible else float("inf")
+    if err2 < err1:
+        status(f"标定结束：微调更接近目标 x={corrected} t={cur2}s")
+        return corrected
+    status(f"标定结束：保持首次估算 x={x}（t={cur}s, 微调t={cur2}s）")
     return x
 
 
