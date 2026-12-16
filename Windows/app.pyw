@@ -36,15 +36,17 @@ class Window:
             except OSError:
                 pass
 
-        self.mode = tk.StringVar(value="mp4")
-        self.save_mode = tk.StringVar(value="draft")
+        # Default to the verified M3 template workflow so the app opens in
+        # the same state used for production runs.
+        self.mode = tk.StringVar(value="template")
+        self.save_mode = tk.StringVar(value="video")
         self.video = tk.StringVar()
         self.music = tk.StringVar()
-        self.destination = tk.StringVar(value=str(Path.home()))
-        self.draft_root = tk.StringVar(value=default_draft_root())
-        self.template = tk.StringVar()
+        self.destination = tk.StringVar(value=str(Path.home() / "Videos"))
+        self.draft_root = tk.StringVar(value=default_draft_root() or r"D:\JianyingPro Drafts")
+        self.template = tk.StringVar(value="12.14模版")
         self.detail = tk.StringVar()
-        self.status = tk.StringVar(value="请选择短视频并填写画面文案。")
+        self.status = tk.StringVar(value="请选择短视频，然后点击开始处理。")
         self.events = Queue()
         self.busy = False
         self.result = None
@@ -146,7 +148,11 @@ class Window:
     def refresh_templates(self):
         names = template_names(self.draft_root.get().strip())
         self.template_combo.configure(values=names)
-        if names and self.template.get() not in names:
+        # Keep the production default whenever it exists in the draft list.
+        preferred = self.template.get().strip() or "12.14模版"
+        if names and preferred in names:
+            self.template.set(preferred)
+        elif names and self.template.get() not in names:
             self.template.set(names[0])
         elif not names:
             self.template.set("")
