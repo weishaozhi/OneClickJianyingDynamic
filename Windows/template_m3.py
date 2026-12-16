@@ -368,16 +368,10 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     #      ~3s clip -> 10 clips (lands exactly, no trim).
     clip_seconds = _probe_duration(source) if source else 0.0
     if clip_seconds > 0 and template_seconds > 0:
-        # Always leave a real tail to cut: if ceil(template/clip) lands on
-        # the template length (or only overshoots by a frame or two), add
-        # one extra clip. Example: 1.67s x 18 = 30.06s would have almost no
-        # tail to select/split, so use 19 clips and cut back to 30s.
+        # Strict duration-based count only: no pixel heuristics and no extra
+        # clip beyond ceil(template / clip_seconds). 30s / 2.701667s = 12
+        # segments, so the drag counts as 1 and Ctrl+V runs 11 times.
         clips_needed = max(1, math.ceil(template_seconds / clip_seconds))
-        total_seconds = clips_needed * clip_seconds
-        if total_seconds < template_seconds + 0.6:
-            clips_needed += 1
-            total_seconds = clips_needed * clip_seconds
-            status(f"临界长度补1段：{total_seconds:.2f}s 确保超过模板{template_seconds:.2f}s")
         pastes_needed = clips_needed - 1
         status(f"时长计算：模板~{template_seconds:.2f}s / 片段~{clip_seconds:.2f}s "
                f"= {clips_needed}段，拖入1段+粘贴{pastes_needed}次")
