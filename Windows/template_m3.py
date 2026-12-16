@@ -433,6 +433,13 @@ def step4_transition(api: User32, transition: str, status,
                      search_wait: float = 3.0) -> None:
     if not _step(4, status):
         return
+    # Group-level toggle: when every step4 operation is unchecked in the GUI,
+    # do not take screenshots, detect cards, or call api.drag() at all.
+    step4_keys = ("open_transition", "transition_search", "transition_results",
+                  "drag_transition", "confirm_dialog", "select_seam", "apply_all")
+    if not any(_enabled(key) for key in step4_keys):
+        status("跳过步骤4：所有操作均已禁用")
+        return
     from PIL import Image
     if _enabled('open_transition'):
         api.click((417, 102))  # 转场 panel
@@ -465,8 +472,11 @@ def step4_transition(api: User32, transition: str, status,
     clip_runs = [r for r in _runs_at(im, COVER_Y) if r[0] >= 260]
     seam_x = clip_runs[0][1] + 2 if clip_runs else 485
     status(f"拖转场 {first_card} -> 第一接缝 {(seam_x, COVER_Y)}")
-    api.drag(first_card, (seam_x, COVER_Y))
-    time.sleep(_wait('drag_transition'))
+    if _enabled('drag_transition'):
+        api.drag(first_card, (seam_x, COVER_Y))
+        time.sleep(_wait('drag_transition'))
+    else:
+        status('跳过：拖入转场')
     p = _shot(api, "m3-trans-dragged.png")
     im = Image.open(p).convert("RGB")
     # Confirm the repeat-frame dialog if present (wide cyan button, dialog zone).
@@ -521,8 +531,13 @@ def step4_transition(api: User32, transition: str, status,
 
 
 def step5_export(api: User32, output_dir: Path, status,
-                 export_wait: float = 15.0) -> Path:
+                 export_wait: float = 15.0) -> Path | None:
     if not _step(5, status):
+        return None
+    step5_keys = ("open_export", "confirm_export", "export_poll",
+                  "close_export", "return_home")
+    if not any(_enabled(key) for key in step5_keys):
+        status("跳过步骤5：所有操作均已禁用")
         return None
     from PIL import Image
     _force_fg(api)
