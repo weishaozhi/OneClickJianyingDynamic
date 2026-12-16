@@ -54,6 +54,9 @@ class Window:
         self.input_controls = []
         self.config_data = load_config()
         self.config_vars = {}
+        self.config_canvas = None
+        self.config_parent = None
+        self.step_expanded = {}
         self.style = ttk.Style(root)
         if "vista" in self.style.theme_names():
             self.style.theme_use("vista")
@@ -112,8 +115,10 @@ class Window:
         self.template_output = self.path_row(layout, 11, "导出文件夹", self.destination)
 
         config_box = ttk.LabelFrame(layout, text="自动化操作配置（勾选=执行，等待=操作后毫秒）")
-        config_box.grid(row=12, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-        config_box.columnconfigure(1, weight=1)
+        config_box.grid(row=12, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        layout.rowconfigure(12, weight=1)
+        config_box.columnconfigure(0, weight=1)
+        config_box.rowconfigure(0, weight=1)
         self.build_config_panel(config_box)
 
         bar = ttk.Frame(layout)
@@ -155,28 +160,66 @@ class Window:
 
     def build_config_panel(self, parent):
         labels = {key: label for key, label, _ in OPERATIONS}
+        canvas = tk.Canvas(parent, highlightthickness=0)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        self.config_canvas = canvas
+        self.config_parent = parent
+        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        content = ttk.Frame(canvas)
+        canvas.create_window((0, 0), window=content, anchor="nw")
+        content.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<MouseWheel>", lambda event: canvas.yview_scroll(
+            -int(event.delta / 120), "units"))
+
+        self.step_expanded = {}
+        for step in STEP_KEYS:
+            stored = self.config_data.get("ui", {}).get("expanded", {}).get(step, True)
+            self.step_expanded[step] = tk.BooleanVar(value=bool(stored))
+
         row = 0
         for step, keys in STEP_KEYS.items():
-            ttk.Label(parent, text=step, font=("Microsoft YaHei UI", 9, "bold")).grid(
-                row=row, column=0, sticky="w", padx=(8, 6), pady=(6, 2))
+            state = self.step_expanded[step]
+            header = ttk.Checkbutton(
+                content, text=f"{'▾' if state.get() else '▸'} {step}",
+                variable=state, command=lambda s=step: self.toggle_step(s),
+            )
+            header.grid(row=row, column=0, columnspan=3, sticky="w", padx=(8, 6), pady=(6, 2))
             row += 1
+            if not state.get():
+                continue
             for key in keys:
                 item = self.config_data["operations"][key]
                 enabled = tk.BooleanVar(value=bool(item.get("enabled", True)))
                 wait = tk.StringVar(value=str(int(item.get("wait_ms", 0))))
                 self.config_vars[key] = (enabled, wait)
-                ttk.Checkbutton(parent, text=labels[key], variable=enabled).grid(
+                ttk.Checkbutton(content, text=labels[key], variable=enabled).grid(
                     row=row, column=0, sticky="w", padx=(16, 6), pady=1)
-                ttk.Entry(parent, textvariable=wait, width=8).grid(
+                ttk.Entry(content, textvariable=wait, width=8).grid(
                     row=row, column=1, sticky="w", pady=1)
-                ttk.Label(parent, text="ms").grid(row=row, column=2, sticky="w")
+                ttk.Label(content, text="ms").grid(row=row, column=2, sticky="w")
                 row += 1
-        buttons = ttk.Frame(parent)
+
+        buttons = ttk.Frame(content)
         buttons.grid(row=row, column=0, columnspan=3, sticky="w", padx=16, pady=(8, 6))
         ttk.Button(buttons, text="保存配置", command=self.save_config).pack(side="left")
         ttk.Button(buttons, text="恢复默认", command=self.reset_config).pack(side="left", padx=(8, 0))
 
+    def toggle_step(self, step):
+        # Persist immediately, then rebuild the scrollable panel to
+        # show/hide this step's operations.
+        self.collect_config()
+        save_config(self.config_data)
+        self.config_vars.clear()
+        for widget in self.config_canvas.winfo_children():
+            widget.destroy()
+        self.build_config_panel(self.config_parent)
+
     def collect_config(self):
+        self.config_data.setdefault("ui", {}).setdefault("expanded", {})
+        for step, var in self.step_expanded.items():
+            self.config_data["ui"]["expanded"][step] = bool(var.get())
         for key, (enabled, wait) in self.config_vars.items():
             item = self.config_data["operations"][key]
             item["enabled"] = bool(enabled.get())
@@ -195,10 +238,11 @@ class Window:
         from m3_config import DEFAULT_CONFIG
         import copy
         self.config_data = copy.deepcopy(DEFAULT_CONFIG)
-        for key, item in self.config_data["operations"].items():
-            if key in self.config_vars:
-                self.config_vars[key][0].set(item["enabled"])
-                self.config_vars[key][1].set(str(item["wait_ms"]))
+        self.step_expanded = {step: tk.BooleanVar(value=True) for step in STEP_KEYS}
+        self.config_vars.clear()
+        for widget in self.config_canvas.winfo_children():
+            widget.destroy()
+        self.build_config_panel(self.config_parent)
         save_config(self.config_data)
         self.status.set("自动化操作配置已恢复默认。")
 

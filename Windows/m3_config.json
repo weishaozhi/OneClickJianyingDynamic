@@ -104,5 +104,14 @@
       "enabled": true,
       "wait_ms": 2500
     }
+  },
+  "ui": {
+    "expanded": {
+      "step1": true,
+      "step2": true,
+      "step3": true,
+      "step4": true,
+      "step5": true
+    }
   }
 }
