@@ -36,6 +36,7 @@ from pathlib import Path
 from gui_automation import User32, RECT, VK, COORDS, GuiError
 from semi_auto import clone_draft
 from m3_config import Timing, load_config
+from hotkey import HotkeyManager
 
 BASE = Path(__file__).resolve().parent
 VK.setdefault("END", 0x23)
@@ -54,8 +55,27 @@ def _find_jianying_exe() -> str | None:
     return str(cands[0]) if cands else None
 
 
-# Active timing configuration. GUI/run_m3 replace this with Timing(data).
+# Active timing configuration. GUI/run_m3 replace these with fresh objects.
 TIMING = Timing()
+ABORT = None  # threading.Event, checked between operations
+START_STEP = 1
+STEP_NAMES = {1: "克隆并打开草稿", 2: "导入素材", 3: "铺满并截取", 4: "转场应用全部", 5: "导出与返回首页"}
+
+
+def _check_abort(status=None):
+    if ABORT is not None and ABORT.is_set():
+        if status:
+            status("已触发全局中断热键 F12，正在安全停止。")
+        raise GuiError("用户按 F12 中断自动化。")
+
+
+def _step(step_no: int, status) -> bool:
+    """Return True if this step should run, else log/skip it."""
+    if step_no < START_STEP:
+        status(f"跳过步骤{step_no}：从步骤{START_STEP}开始（{STEP_NAMES.get(START_STEP, '')}）")
+        return False
+    _check_abort(status)
+    return True
 
 
 def _enabled(key: str) -> bool:
@@ -178,6 +198,8 @@ def _token_of(source: Path) -> str:
 
 
 def step1_clone_and_open(api: User32, draft_root: Path, template: str, status):
+    if not _step(1, status):
+        return draft_root / template, template
     if _enabled('close_jianying'):
         _close_jianying(status)
     else:
@@ -214,6 +236,8 @@ def step1_clone_and_open(api: User32, draft_root: Path, template: str, status):
 
 
 def step2_import(api: User32, source: Path, token: str, status) -> None:
+    if not _step(2, status):
+        return
     # No locking and no clearing: the template ships with FX/text tracks
     # locked and an empty cover track. Just import and drag in.
     status("封面轨模板为空，跳过清轨/锁轨，直接导入并复制")
@@ -332,6 +356,8 @@ def _probe_duration(source: Path) -> float:
 
 def step3_fill(api: User32, token: str, status, source: Path = None,
                template_seconds: float = 30.0) -> None:
+    if not _step(3, status):
+        return
     import math
     p, cover, music = _cover_runs(api, "m3-fill-before.png")
     template_end = music[-1][1] if music else 2050
@@ -407,6 +433,7 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
                 status(f"段距重标定 pitch={pitch}px px/s={px_per_sec:.1f} 30s估算x={guess_30}")
     if pastes_needed is not None:
         while pastes < pastes_needed:
+            _check_abort(status)
             api.key("END")
             time.sleep(0.4)
             if _enabled('paste_clip'):
@@ -434,6 +461,7 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     else:
         # No duration available: fall back to pixel-based pasting.
         while cover_end < fill_end - 8 and pastes < 40:
+            _check_abort(status)
             if _enabled('paste_clip'):
                 api.key("V", ctrl=True)
                 time.sleep(_wait('paste_clip'))
@@ -517,6 +545,8 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
 
 def step4_transition(api: User32, transition: str, status,
                      search_wait: float = 3.0) -> None:
+    if not _step(4, status):
+        return
     from PIL import Image
     if _enabled('open_transition'):
         api.click((417, 102))  # 转场 panel
@@ -606,6 +636,8 @@ def step4_transition(api: User32, transition: str, status,
 
 def step5_export(api: User32, output_dir: Path, status,
                  export_wait: float = 15.0) -> Path:
+    if not _step(5, status):
+        return None
     from PIL import Image
     _force_fg(api)
     output_dir = Path(output_dir)
@@ -632,6 +664,7 @@ def step5_export(api: User32, output_dir: Path, status,
     start = time.time()
     close_xy = None
     while time.time() - start < max(export_wait, 3):
+        _check_abort(status)
         time.sleep(_wait('export_poll'))
         p = _shot(api, "m3-exp-wait.png")
         rows = api.ocr_lines(p, "ocr_region.ps1")
@@ -671,6 +704,7 @@ def step5_export(api: User32, output_dir: Path, status,
     deadline = time.time() + 600
     stable: dict[Path, tuple[int, float]] = {}
     while time.time() < deadline:
+        _check_abort(status)
         for f in (output_dir.glob("*.mp4") if output_dir.exists() else []):
             if f in baseline:
                 continue
@@ -694,9 +728,13 @@ def step5_export(api: User32, output_dir: Path, status,
 
 def run_m3(source, draft_root, template, output_dir=None, save_mode="video",
            status=print, transition: str = "柔雅衔接", export_wait: float = 15.0,
-           search_wait: float = 3.0, timing_data: dict | None = None):
-    global TIMING
+           search_wait: float = 3.0, timing_data: dict | None = None,
+           start_step: int = 1, abort_event=None):
+    global TIMING, ABORT, START_STEP
     TIMING = Timing(timing_data or load_config())
+    ABORT = abort_event
+    START_STEP = max(1, min(5, int(start_step)))
+    _check_abort(status)
     source = Path(source).resolve()
     draft_root = Path(draft_root).resolve()
     if not source.is_file():

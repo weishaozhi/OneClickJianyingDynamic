@@ -9,6 +9,7 @@ import traceback
 
 from engine import JobError, default_draft_root, process, template_names
 from m3_config import OPERATIONS, STEP_KEYS, load_config, save_config
+from hotkey import HotkeyManager
 
 
 MODES = {
@@ -57,6 +58,8 @@ class Window:
         self.config_canvas = None
         self.config_parent = None
         self.step_expanded = {}
+        self.hotkey = HotkeyManager()
+        self.abort_event = None
         self.style = ttk.Style(root)
         if "vista" in self.style.theme_names():
             self.style.theme_use("vista")
@@ -114,15 +117,28 @@ class Window:
             self.save_buttons.append(button)
         self.template_output = self.path_row(layout, 11, "导出文件夹", self.destination)
 
+        run_bar = ttk.Frame(layout)
+        run_bar.grid(row=12, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Label(run_bar, text="从步骤开始").pack(side="left", padx=(0, 8))
+        self.start_step = tk.StringVar(value="1")
+        self.start_combo = ttk.Combobox(
+            run_bar, textvariable=self.start_step, state="readonly", width=28,
+            values=["1 克隆并打开草稿", "2 导入素材", "3 铺满并截取",
+                    "4 转场应用全部", "5 导出与返回首页"],
+        )
+        self.start_combo.pack(side="left")
+        ttk.Label(run_bar, text="全局中断：F12", foreground="#a00").pack(side="left", padx=(12, 0))
+        self.input_controls.append(self.start_combo)
+
         config_box = ttk.LabelFrame(layout, text="自动化操作配置（勾选=执行，等待=操作后毫秒）")
-        config_box.grid(row=12, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
-        layout.rowconfigure(12, weight=1)
+        config_box.grid(row=13, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        layout.rowconfigure(13, weight=1)
         config_box.columnconfigure(0, weight=1)
         config_box.rowconfigure(0, weight=1)
         self.build_config_panel(config_box)
 
         bar = ttk.Frame(layout)
-        bar.grid(row=13, column=0, columnspan=3, sticky="ew", pady=(18, 9))
+        bar.grid(row=14, column=0, columnspan=3, sticky="ew", pady=(18, 9))
         self.start = ttk.Button(bar, text="开始处理", command=self.submit)
         self.start.pack(side="left")
         self.open_folder = ttk.Button(bar, text="打开结果文件夹", command=self.show_result,
@@ -131,7 +147,7 @@ class Window:
         self.progress = ttk.Progressbar(bar, mode="indeterminate", length=142)
         self.progress.pack(side="right")
         ttk.Label(layout, textvariable=self.status, wraplength=600, justify="left").grid(
-            row=14, column=0, columnspan=3, sticky="w"
+            row=15, column=0, columnspan=3, sticky="w"
         )
 
         self.sync_mode()
@@ -320,14 +336,22 @@ class Window:
         self.progress.start(12)
         self.status.set("正在准备…")
         timing_data = self.collect_config() if mode == "template" else None
+        self.abort_event = None
+        if mode == "template":
+            self.hotkey.start()
+            self.abort_event = self.hotkey.event
+        start_step = int(self.start_step.get().split()[0]) if mode == "template" else 1
         Thread(target=self.run_job,
-               args=(video, caption, mode, output, music, template, save_mode, draft_root, timing_data),
+               args=(video, caption, mode, output, music, template, save_mode, draft_root,
+                     timing_data, start_step, self.abort_event),
                daemon=True).start()
 
-    def run_job(self, video, caption, mode, output, music, template, save_mode, draft_root, timing_data):
+    def run_job(self, video, caption, mode, output, music, template, save_mode, draft_root,
+                timing_data, start_step, abort_event):
         try:
             result = process(video, caption, mode, output, music, template, save_mode,
                              draft_root=draft_root, timing_data=timing_data,
+                             start_step=start_step, abort_event=abort_event,
                              status=lambda value: self.events.put(("progress", value)))
         except JobError as exc:
             self.events.put(("error", str(exc)))
@@ -345,6 +369,8 @@ class Window:
                     self.status.set(data)
                     continue
                 self.progress.stop()
+                if kind != "progress":
+                    self.hotkey.stop()
                 self.start.configure(state="normal")
                 self.caption.configure(state="normal")
                 for widget in self.input_controls:

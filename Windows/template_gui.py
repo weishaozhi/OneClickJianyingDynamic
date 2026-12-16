@@ -14,7 +14,7 @@ from gui_automation import GuiError
 
 
 def run_template(source, draft_root, template, save_mode, output, status,
-                 timing_data=None):
+                 timing_data=None, start_step=1, abort_event=None):
     source = Path(source).resolve()
     draft_root = Path(draft_root).resolve()
     if not source.is_file():
@@ -31,7 +31,8 @@ def run_template(source, draft_root, template, save_mode, output, status,
     try:
         from template_m3 import run_m3
         return run_m3(source, draft_root, template, output_dir=export_dir,
-                      save_mode=save_mode, status=status, timing_data=timing_data)
+                      save_mode=save_mode, status=status, timing_data=timing_data,
+                      start_step=start_step, abort_event=abort_event)
     except GuiError as exc:
         raise JobError(str(exc)) from exc
     except JobError:
