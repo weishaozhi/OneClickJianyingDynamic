@@ -368,10 +368,13 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     #      ~3s clip -> 10 clips (lands exactly, no trim).
     clip_seconds = _probe_duration(source) if source else 0.0
     if clip_seconds > 0 and template_seconds > 0:
+        # Strict duration-based count only: no pixel heuristics and no extra
+        # clip beyond ceil(template / clip_seconds). 30s / 2.701667s = 12
+        # segments, so the drag counts as 1 and Ctrl+V runs 11 times.
         clips_needed = max(1, math.ceil(template_seconds / clip_seconds))
         pastes_needed = clips_needed - 1
-        status(f"时长初算：模板~{template_seconds:.2f}s / 片段~{clip_seconds:.2f}s "
-               f"= {clips_needed}段，拖入1段+粘贴{pastes_needed}次 (ffprobe按帧取整有误差，后续OCR校正)")
+        status(f"时长计算：模板~{template_seconds:.2f}s / 片段~{clip_seconds:.2f}s "
+               f"= {clips_needed}段，拖入1段+粘贴{pastes_needed}次")
     else:
         pastes_needed = None
         status(f"时长计算不可用（片段={clip_seconds}s 模板={template_seconds}s），改像素量测粘贴")
@@ -422,7 +425,6 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
                 guess_30 = int(round(cover_now[0][0] + px_per_sec * seek_target))
                 fill_end = guess_30
                 status(f"段距重标定 pitch={pitch}px px/s={px_per_sec:.1f} 30s估算x={guess_30}")
-    timeline_seconds = None
     if pastes_needed is not None:
         while pastes < pastes_needed:
             _check_abort(status)
@@ -438,20 +440,6 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
             cover_end = cover[-1][1] if cover else 0
             if pastes == 1:
                 _recalibrate(cover)
-            # ffprobe can under-report 29.97fps media relative to Jianying's
-            # frame-quantized timeline. Read the actual END timecode after
-            # each paste and stop as soon as the timeline reaches 30s, so we
-            # never perform the extra paste that would follow a 29.7s result.
-            api.key("END")
-            time.sleep(0.25)
-            current = _read_playhead_seconds(api, status)
-            plausible = current is not None and current <= template_seconds * 1.5
-            if plausible:
-                timeline_seconds = current
-                status(f"时间轴校验：粘贴{pastes}次后结尾={current:.2f}s / 目标{template_seconds:.2f}s")
-                if current >= template_seconds - 0.05:
-                    status(f"时间轴已到目标，提前停止粘贴（少粘{pastes_needed - pastes}次）")
-                    break
             status(f"粘贴 {pastes}/{pastes_needed}: cover_end={cover_end} 30s估算x={fill_end} 段数={len(cover)}")
     # Duration is authoritative: paste EXACTLY pastes_needed times and never
     # paste more based on pixel/segment measurements. Screenshot counts lag
@@ -462,9 +450,8 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
         time.sleep(_wait('fill_settle'))
         _, cover, _ = _cover_runs(api, "m3-fill-final.png")
         cover_end = cover[-1][1] if cover else cover_end
-        tail_note = f" 结尾时间码={timeline_seconds:.2f}s" if timeline_seconds is not None else ""
-        status(f"按时长粘贴完成：共{pastes}次（上限{pastes_needed}次）"
-               f" 量测段数={len(cover)}（估算{clips_needed}段） cover_end={cover_end}{tail_note}")
+        status(f"按时长粘贴完成：共{pastes}次（应为{pastes_needed}次）"
+               f" 量测段数={len(cover)}（应为{clips_needed}段） cover_end={cover_end}")
     else:
         # No duration available: fall back to pixel-based pasting.
         while cover_end < fill_end - 8 and pastes < 40:
