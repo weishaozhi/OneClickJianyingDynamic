@@ -363,11 +363,8 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     if not cover:
         raise GuiError("封面轨没有第一段，无法磁吸粘贴。")
 
-    # Pure pixel logic: cover track must reach the template's 30s pixel end.
-    # No ffprobe, no ruler calibration, no timecode OCR.
-    cover_start = cover[0][0]
     target_x = music[-1][1] if music else 2050
-    status(f"像素目标：首段起点={cover_start} 30s终点={target_x}")
+    status(f"像素目标：30s终点={target_x}")
 
     # Select and copy the dragged first clip.
     rows = api.ocr_lines(p, "ocr.ps1")
@@ -381,22 +378,34 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     else:
         status('跳过：复制首段')
 
-    # Paste once, then measure the actual advance of the track end.
+    settle = max(_wait('fill_settle'), 0.5)
     api.key("END")
     time.sleep(0.7)
     api.key("V", ctrl=True)
     time.sleep(_wait('paste_clip'))
+    time.sleep(settle)
     _, cover, _ = _cover_runs(api, "m3-fill-1.png")
-    cover_end = cover[-1][1] if cover else cover[0][1]
-    advance = max(1, cover_end - cover_start)
-    expected = max(1, math.ceil((target_x - cover_start) / advance))
-    status(f"首粘贴推进={advance}px 预计总段数={expected}")
+    end1 = cover[-1][1] if cover else 0
 
-    pastes = 1
-    max_pastes = max(2, expected + 2)
-    while pastes < max_pastes:
-        if cover_end >= target_x - 8:
-            break
+    # Paste a second time to obtain the stable per-paste advance. The first
+    # screenshot is taken before magnetic snap settles and gives a wrong pitch.
+    api.key("END")
+    time.sleep(0.4)
+    api.key("V", ctrl=True)
+    time.sleep(_wait('paste_clip'))
+    time.sleep(settle)
+    _, cover, _ = _cover_runs(api, "m3-fill-2.png")
+    end2 = cover[-1][1] if cover else end1
+    advance = end2 - end1
+    if advance <= 0:
+        advance = max(1, cover[1][0] - cover[0][0]) if len(cover) >= 2 else 1
+    remaining = max(0, math.ceil((target_x - end2) / advance)) if target_x > end2 else 0
+    total_pastes = 2 + remaining
+    status(f"稳定推进：end1={end1} end2={end2} advance={advance}px "
+           f"目标={target_x} -> 总粘贴{total_pastes}次（已粘贴2次，剩余{remaining}次）")
+
+    pastes = 2
+    while pastes < total_pastes:
         _check_abort(status)
         api.key("END")
         time.sleep(0.4)
@@ -405,16 +414,14 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
         pastes += 1
         _, cover, _ = _cover_runs(api, f"m3-fill-{pastes}.png")
         cover_end = cover[-1][1] if cover else 0
-        status(f"粘贴 {pastes}: cover_end={cover_end} 目标={target_x} 段数={len(cover)}")
+        status(f"粘贴 {pastes}/{total_pastes}: cover_end={cover_end} 段数={len(cover)}")
 
     time.sleep(_wait('fill_settle'))
     _, cover, _ = _cover_runs(api, "m3-fill-final.png")
     cover_end = cover[-1][1] if cover else cover_end
     status(f"按像素粘贴完成：共{pastes}次 cover_end={cover_end} 目标={target_x}")
 
-    # Direct cut: click the actual ruler target is intentionally omitted.
-    # Ctrl+B splits at the current playhead; the timeline was left at the end
-    # after the final paste, so select the template pixel endpoint first.
+    # Position playhead at the template's 30s pixel point, then cut directly.
     api.click((target_x, 910))
     time.sleep(_wait('seek_target'))
     status(f"直接切尾：cover_end={cover_end} 切点x={target_x}")
