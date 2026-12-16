@@ -99,6 +99,14 @@ def clone_draft(draft_root: Path, template: str, status) -> tuple[Path, str]:
     if destination.exists():
         raise JobError("新草稿目录已存在，请稍后重试。")
     status("正在复制模板草稿…")
+    try:
+        running = subprocess.run(["tasklist", "/FI", "IMAGENAME eq JianyingPro.exe"],
+                                 stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                                 errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if "JianyingPro.exe" in (running.stdout or ""):
+            status("提示：剪映正在运行，副本登记可能被剪映覆盖；请重启剪映后再在首页打开该副本。")
+    except Exception:
+        pass
     shutil.copytree(template_dir, destination)
     # Draft copy keeps identical internal IDs; clear stale caches so the app rebuilds
     # derived data for the copy instead of reusing the template's cached state.
@@ -123,8 +131,52 @@ def clone_draft(draft_root: Path, template: str, status) -> tuple[Path, str]:
     new_item["draft_id"] = str(uuid.uuid4()).upper()
     new_item["draft_fold_path"] = str(destination).replace("\\", "/")
     new_item["draft_root_path"] = str(draft_root).replace("\\", "/")
-    new_item["create_time"] = int(time.time() * 1_000_000)
-    new_item["update_time"] = new_item["create_time"]
+    # Home page sorts drafts by tm_draft_modified DESC (latest first) --
+    # verified against root_meta_info.json: all_draft_store is ordered by
+    # tm_draft_modified, and there is NO create_time/update_time field in
+    # this Jianying version. Stamp the clone strictly newer than every
+    # existing draft so it lands in the first slot; also refresh the
+    # filesystem mtimes, which the app may consult as a fallback.
+    now_us = int(time.time() * 1_000_000)
+    newest = 0
+    for item in meta.get("all_draft_store", []):
+        for key in ("tm_draft_modified", "tm_draft_create"):
+            try:
+                newest = max(newest, int(item.get(key) or 0))
+            except (TypeError, ValueError):
+                pass
+    stamp_us = max(now_us, newest + 1_000_000)
+    new_item["tm_draft_modified"] = stamp_us
+    new_item["tm_draft_create"] = stamp_us
+    # Drop the wrong field names if the template item happened to carry them.
+    new_item.pop("create_time", None)
+    new_item.pop("update_time", None)
+    now_s = time.time()
+    if stamp_us // 1_000_000 > int(now_s):
+        now_s = stamp_us / 1_000_000
+    # CRITICAL: on startup Jianying rescans draft folders and rebuilds
+    # tm_draft_modified from the folder's own draft_settings
+    # (draft_last_edit_time, epoch seconds). Verified: a clone stamped only
+    # in root_meta_info.json reverted to the template's exact timestamp
+    # after one restart and dropped out of the first slot. Update the
+    # copied draft_settings too so the rescan keeps the new time.
+    settings_path = destination / "draft_settings"
+    if settings_path.is_file():
+        try:
+            text = settings_path.read_text(encoding="utf-8-sig", errors="replace")
+            new_text, n = re.subn(r"draft_last_edit_time=\d+",
+                                  f"draft_last_edit_time={stamp_us // 1_000_000}", text)
+            if n:
+                settings_path.write_text(new_text, encoding="utf-8")
+        except OSError:
+            pass
+    try:
+        os.utime(destination, (now_s, now_s))
+        content = destination / "draft_content.json"
+        if content.is_file():
+            os.utime(content, (now_s, now_s))
+    except OSError:
+        pass
     meta.setdefault("all_draft_store", []).append(new_item)
     if isinstance(meta.get("draft_ids"), list):
         meta["draft_ids"].append(new_item["draft_id"])
