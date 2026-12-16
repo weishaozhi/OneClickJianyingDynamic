@@ -360,37 +360,21 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
         return
     import math
     p, cover, music = _cover_runs(api, "m3-fill-before.png")
-    template_end = music[-1][1] if music else 2050
     if not cover:
         raise GuiError("封面轨没有第一段，无法磁吸粘贴。")
-    # Duration-driven count: clips_needed = ceil(template / clip).
-    # e.g. ~4s clip -> 8 clips (drag 1 + paste 7, overshoots, must trim);
-    #      ~3s clip -> 10 clips (lands exactly, no trim).
-    clip_seconds = _probe_duration(source) if source else 0.0
-    if clip_seconds > 0 and template_seconds > 0:
-        # Strict duration-based count only: no pixel heuristics and no extra
-        # clip beyond ceil(template / clip_seconds). 30s / 2.701667s = 12
-        # segments, so the drag counts as 1 and Ctrl+V runs 11 times.
-        clips_needed = max(1, math.ceil(template_seconds / clip_seconds))
-        pastes_needed = clips_needed - 1
-        status(f"时长计算：模板~{template_seconds:.2f}s / 片段~{clip_seconds:.2f}s "
-               f"= {clips_needed}段，拖入1段+粘贴{pastes_needed}次")
-    else:
-        pastes_needed = None
-        status(f"时长计算不可用（片段={clip_seconds}s 模板={template_seconds}s），改像素量测粘贴")
-    # Estimate the ~30s split x directly from the first clip's pixel width so
-    # the trim never needs a wasteful first jump to ~26-27s: the ruler seek
-    # then starts at the 30s tick and only does feedback fine-tuning.
-    seek_target = float(round(template_seconds)) if template_seconds else 30.0
-    clip_w = cover[0][1] - cover[0][0] + 1
-    if clip_seconds > 0:
-        px_per_sec = clip_w / clip_seconds
-        guess_30 = int(round(cover[0][0] + px_per_sec * seek_target))
-    else:
-        px_per_sec = None
-        guess_30 = template_end
-    fill_end = guess_30  # pixel reference for "filled / overshoot" decisions
-    status(f"30s切点估算 x={guess_30} (片段宽={clip_w}px px/s={px_per_sec})")
+
+    # Pure pixel logic: dragged first clip width vs template 30s pixel length.
+    # Example: first=101px, 30s=1000px -> ceil(1000/101)=10 segments,
+    # drag counts as 1, so Ctrl+V runs 9 times. No ffprobe and no calibration.
+    cover_start = cover[0][0]
+    clip_px = cover[0][1] - cover[0][0] + 1
+    target_x = music[-1][1] if music else 2050
+    target_px = max(1, target_x - cover_start)
+    clips_needed = max(1, math.ceil(target_px / clip_px))
+    pastes_needed = clips_needed - 1
+    status(f"像素计算：首段宽={clip_px}px 30s模板长={target_px}px "
+           f"= {clips_needed}段，拖入1段+粘贴{pastes_needed}次")
+
     rows = api.ocr_lines(p, "ocr.ps1")
     hits = [(t, x, y) for t, x, y in rows if token in t and 1100 < y < 1300]
     cx = hits[0][1] + 40 if hits else (cover[0][0] + cover[0][1]) // 2
@@ -401,136 +385,55 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
         time.sleep(_wait('copy_first_clip'))
     else:
         status('跳过：复制首段')
-    # REQUIRED: move the playhead to the track end before pasting. Without
-    # this, Ctrl+V pastes at the current playhead position (track start /
-    # the just-clicked clip), so every paste stacks at the same spot instead
-    # of appending via magnetic snap. This was verified in earlier runs:
-    # END once + pastes appended correctly; removing END broke it.
+
+    # Move playhead to the end before pasting so magnetic snap appends.
     api.key("END")
     time.sleep(0.7)
     cover_end = cover[-1][1]
     pastes = 0
-    # NOTE: the dragged first clip measures wider (~268px) than pasted clips
-    # (~243px pitch), so guess_30 from it overshoots. Recompute the pitch
-    # (start-to-start) after the first paste and recalibrate guess_30.
-    def _recalibrate(cover_now):
-        nonlocal fill_end, guess_30, px_per_sec
-        if len(cover_now) >= 2 and clip_seconds > 0:
-            starts = [r[0] for r in cover_now]
-            pitches = [starts[i + 1] - starts[i] for i in range(len(starts) - 1)]
-            pitches.sort()
-            pitch = pitches[len(pitches) // 2]
-            if pitch > 0:
-                px_per_sec = pitch / clip_seconds
-                guess_30 = int(round(cover_now[0][0] + px_per_sec * seek_target))
-                fill_end = guess_30
-                status(f"段距重标定 pitch={pitch}px px/s={px_per_sec:.1f} 30s估算x={guess_30}")
-    if pastes_needed is not None:
-        while pastes < pastes_needed:
-            _check_abort(status)
-            api.key("END")
-            time.sleep(0.4)
-            if _enabled('paste_clip'):
-                api.key("V", ctrl=True)
-                time.sleep(_wait('paste_clip'))
-            else:
-                status('跳过：粘贴片段')
-            pastes += 1
-            _, cover, _ = _cover_runs(api, f"m3-fill-{pastes}.png")
-            cover_end = cover[-1][1] if cover else 0
-            if pastes == 1:
-                _recalibrate(cover)
-            status(f"粘贴 {pastes}/{pastes_needed}: cover_end={cover_end} 30s估算x={fill_end} 段数={len(cover)}")
-    # Duration is authoritative: paste EXACTLY pastes_needed times and never
-    # paste more based on pixel/segment measurements. Screenshot counts lag
-    # behind rendering (a frame can still show the previous paste count),
-    # which previously caused a spurious extra paste. Measurements below are
-    # logging only.
-    if pastes_needed is not None:
-        time.sleep(_wait('fill_settle'))
-        _, cover, _ = _cover_runs(api, "m3-fill-final.png")
-        cover_end = cover[-1][1] if cover else cover_end
-        status(f"按时长粘贴完成：共{pastes}次（应为{pastes_needed}次）"
-               f" 量测段数={len(cover)}（应为{clips_needed}段） cover_end={cover_end}")
-    else:
-        # No duration available: fall back to pixel-based pasting.
-        while cover_end < fill_end - 8 and pastes < 40:
-            _check_abort(status)
-            if _enabled('paste_clip'):
-                api.key("V", ctrl=True)
-                time.sleep(_wait('paste_clip'))
-            else:
-                status('跳过：补粘贴片段')
-            pastes += 1
-            _, cover, _ = _cover_runs(api, f"m3-fill-extra-{pastes}.png")
-            cover_end = cover[-1][1] if cover else 0
-            status(f"补粘贴 {pastes}: cover_end={cover_end} 30s估算x={fill_end}")
-        if cover_end < fill_end - 8:
-            raise GuiError(f"粘贴后仍未铺满：cover_end={cover_end} 30s估算x={fill_end}。")
-    # Trim decision by DURATION (authoritative), not by pixel comparison:
-    # total = clips_needed * clip_seconds; trim iff total overshoots the
-    # template by more than 0.35s. (Pixel-based "looks level, skip trim"
-    # previously swallowed the trim step entirely.)
-    if pastes_needed is not None and clip_seconds > 0:
-        total_seconds = clips_needed * clip_seconds
-        need_trim = total_seconds > template_seconds + 0.35
-        status(f"时长判定截取：{clips_needed}段×{clip_seconds:.3f}s={total_seconds:.2f}s "
-               f"vs 模板{template_seconds:.2f}s -> {'需要截取' if need_trim else '齐平不截取'}")
-    else:
-        need_trim = True
-    if _enabled('seek_target'):
-        seek_x = _seek_ruler_seconds(api, seek_target, guess_30, status)
-    else:
-        status('跳过：标尺时间码定位，使用估算像素点')
-        seek_x = int(round(guess_30))
-    if not need_trim:
-        status(f"终点齐平（cover_end={cover_end} 30s切点x={seek_x}），按时长判定不截取")
-        status("步骤3完成：磁吸铺满，齐平不截取")
-        return
-    # Hard guard (2026-12-16 incident): an OCR-misread timecode once drove
-    # seek_x to x=280 (track start), so Ctrl+B split at the head and the
-    # "right segment" delete removed a middle clip -- 7 clips instead of 8,
-    # cover track ending ~3.4s short. The split point must lie inside the
-    # filled cover, in its tail region, near the pixel-estimated 30s point.
-    cover_start = cover[0][0] if cover else 270
-    if not (cover_start + 200 < seek_x < cover_end - 5) or abs(seek_x - guess_30) > 300:
-        status(f"警告：标定切分点不可信 seek_x={seek_x} guess_30={guess_30} "
-               f"cover=[{cover_start},{cover_end}]，回退到估算点重新标定")
-        if _enabled('seek_target'):
-            seek_x = _seek_ruler_seconds(api, seek_target, guess_30, status)
+    while pastes < pastes_needed:
+        _check_abort(status)
+        api.key("END")
+        time.sleep(0.4)
+        if _enabled('paste_clip'):
+            api.key("V", ctrl=True)
+            time.sleep(_wait('paste_clip'))
         else:
-            seek_x = int(round(guess_30))
-        if not (cover_start + 200 < seek_x < cover_end - 5) or abs(seek_x - guess_30) > 300:
-            seek_x = max(cover_start + 201, min(guess_30, cover_end - 6))
-            status(f"再次标定仍不可信，最终回退估算切分点 x={seek_x}")
-    status(f"终点超出（cover_end={cover_end} > 30s切点x={seek_x}），Ctrl+B切尾")
+            status('跳过：粘贴片段')
+        pastes += 1
+        _, cover, _ = _cover_runs(api, f"m3-fill-{pastes}.png")
+        cover_end = cover[-1][1] if cover else 0
+        status(f"粘贴 {pastes}/{pastes_needed}: cover_end={cover_end} 段数={len(cover)}")
+
+    time.sleep(_wait('fill_settle'))
+    _, cover, _ = _cover_runs(api, "m3-fill-final.png")
+    cover_end = cover[-1][1] if cover else cover_end
+    status(f"按像素粘贴完成：共{pastes}次（应为{pastes_needed}次） "
+           f"量测段数={len(cover)} cover_end={cover_end}")
+
+    # Copy always overshoots by ceil(), so trim at the template's pixel end.
+    seek_x = int(round(target_x))
+    cover_start = cover[0][0] if cover else cover_start
+    if not (cover_start + 50 < seek_x < cover_end - 5):
+        status(f"警告：30s切点={seek_x} 不在封面轨范围内 {cover_start}-{cover_end}，继续按模板终点切分")
+    status(f"终点超出：cover_end={cover_end} 30s切点x={seek_x}，Ctrl+B切尾")
     if _enabled('split_clip'):
         api.key("B", ctrl=True)
         time.sleep(_wait('split_clip'))
     else:
         status('跳过：Ctrl+B切分')
-    # Delete the selected tail directly. The previous extra click to the
-    # right of the split point is intentionally removed: it reselected the
-    # wrong clip in past runs. Ctrl+B leaves the tail selected in Jianying.
+
+    # No extra click after split: DELETE the currently selected tail directly.
     if _enabled('delete_tail'):
         api.key("DELETE")
         time.sleep(_wait('delete_tail'))
     else:
         status('跳过：删除尾段')
-    _, cover, music = _cover_runs(api, "m3-trimmed.png")
-    new_end = cover[-1][1] if cover else 0
-    # Validate against the calibrated split x (the ruler's 30s tick), NOT the
-    # music-track pixel end: the music run at y=1290 includes padding beyond
-    # the real template end, so the split x is the ground truth (feedback
-    # calibrated to timecode 00:00:30:00).
-    status(f"切尾后封面={cover} 封面终点={new_end} 切分点x={seek_x} 轨道像素终点={template_end}")
-    if abs(new_end - seek_x) > 20:
-        # Pixel runs at y=1250 can fragment (thumbnails/gaps), so a mismatch
-        # here is not proof the trim failed; the split itself was calibrated
-        # by timecode feedback. Warn and continue to transition/export.
-        status(f"警告：切尾终点与30s切分点像素偏差 {new_end} vs {seek_x}（量测可能碎片化），继续后续步骤")
-    status("步骤3完成：磁吸铺满并切齐到模板终点")
 
+    _, cover, _ = _cover_runs(api, "m3-trimmed.png")
+    new_end = cover[-1][1] if cover else 0
+    status(f"切尾后封面终点={new_end} 30s切点x={seek_x}")
+    status("步骤3完成：磁吸铺满并切齐到模板终点")
 
 def step4_transition(api: User32, transition: str, status,
                      search_wait: float = 3.0) -> None:
