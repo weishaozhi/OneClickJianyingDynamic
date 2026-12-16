@@ -408,13 +408,11 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     while pastes < total_pastes:
         _check_abort(status)
         api.key("END")
-        time.sleep(0.4)
+        time.sleep(0.3)
         api.key("V", ctrl=True)
         time.sleep(_wait('paste_clip'))
         pastes += 1
-        _, cover, _ = _cover_runs(api, f"m3-fill-{pastes}.png")
-        cover_end = cover[-1][1] if cover else 0
-        status(f"粘贴 {pastes}/{total_pastes}: cover_end={cover_end} 段数={len(cover)}")
+        status(f"粘贴 {pastes}/{total_pastes}")
 
     time.sleep(_wait('fill_settle'))
     _, cover, _ = _cover_runs(api, "m3-fill-final.png")
