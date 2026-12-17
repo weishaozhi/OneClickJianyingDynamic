@@ -2,7 +2,7 @@
   "operations": {
     "close_jianying": {
       "enabled": true,
-      "wait_ms": 4000
+      "wait_ms": 2000
     },
     "clone_draft": {
       "enabled": true,
@@ -10,55 +10,55 @@
     },
     "start_jianying": {
       "enabled": true,
-      "wait_ms": 3000
+      "wait_ms": 2000
     },
     "open_first_card": {
       "enabled": true,
-      "wait_ms": 4000
+      "wait_ms": 2000
     },
     "import_media": {
       "enabled": true,
-      "wait_ms": 1500
+      "wait_ms": 4000
     },
     "open_file": {
       "enabled": true,
-      "wait_ms": 3500
+      "wait_ms": 500
     },
     "drag_to_cover": {
       "enabled": true,
-      "wait_ms": 2500
+      "wait_ms": 500
     },
     "copy_first_clip": {
       "enabled": true,
-      "wait_ms": 500
+      "wait_ms": 400
     },
     "paste_clip": {
       "enabled": true,
-      "wait_ms": 900
+      "wait_ms": 200
     },
     "fill_settle": {
       "enabled": true,
-      "wait_ms": 2000
+      "wait_ms": 200
     },
     "seek_target": {
       "enabled": true,
-      "wait_ms": 800
+      "wait_ms": 200
     },
     "split_clip": {
       "enabled": true,
-      "wait_ms": 1000
+      "wait_ms": 200
     },
     "select_tail": {
       "enabled": true,
-      "wait_ms": 800
+      "wait_ms": 200
     },
     "delete_tail": {
       "enabled": true,
-      "wait_ms": 1200
+      "wait_ms": 200
     },
     "open_transition": {
       "enabled": true,
-      "wait_ms": 1500
+      "wait_ms": 800
     },
     "transition_search": {
       "enabled": true,
@@ -66,43 +66,43 @@
     },
     "transition_results": {
       "enabled": true,
-      "wait_ms": 3000
+      "wait_ms": 800
     },
     "drag_transition": {
       "enabled": true,
-      "wait_ms": 2000
+      "wait_ms": 200
     },
     "confirm_dialog": {
       "enabled": true,
-      "wait_ms": 1500
+      "wait_ms": 200
     },
     "select_seam": {
       "enabled": true,
-      "wait_ms": 1200
+      "wait_ms": 200
     },
     "apply_all": {
       "enabled": true,
-      "wait_ms": 2500
+      "wait_ms": 200
     },
     "open_export": {
       "enabled": true,
-      "wait_ms": 2500
+      "wait_ms": 1500
     },
     "confirm_export": {
       "enabled": true,
-      "wait_ms": 2000
+      "wait_ms": 1000
     },
     "export_poll": {
       "enabled": true,
-      "wait_ms": 3000
+      "wait_ms": 2000
     },
     "close_export": {
       "enabled": true,
-      "wait_ms": 2500
+      "wait_ms": 1500
     },
     "return_home": {
       "enabled": true,
-      "wait_ms": 2500
+      "wait_ms": 1500
     }
   },
   "ui": {
