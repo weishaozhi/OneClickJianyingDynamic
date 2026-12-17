@@ -12,6 +12,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from desktop_actions import Desktop
+
 APP_DIR = Path(__file__).resolve().parent
 WINDOW_TITLE = "剪映专业版"
 EXPECTED_SCREEN = (2560, 1600)
@@ -67,6 +69,7 @@ class User32:
                                          ctypes.c_void_p]
         self.enum_callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
         self.calls: list[tuple[str, object]] = []
+        self.desktop = Desktop()
 
     def foreground_title(self) -> str:
         buffer = ctypes.create_unicode_buffer(512)
@@ -112,24 +115,12 @@ class User32:
             raise GuiError("剪映窗口未最大化，自动化已停止以防误点。")
 
     def click(self, xy: tuple[int, int], right: bool = False, double: bool = False) -> None:
-        x, y = xy
         self.calls.append(("doubleclick" if double else "rightclick" if right else "click", xy))
-        args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                "-File", str(APP_DIR / "click.ps1"), "-X", str(x), "-Y", str(y)]
-        if right:
-            args.append("-Right")
-        if double:
-            args.append("-Double")
-        subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.desktop.click(xy, right=right, double=double)
 
     def drag(self, a: tuple[int, int], b: tuple[int, int]) -> None:
         self.calls.append(("drag", (a, b)))
-        subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                        "-File", str(APP_DIR / "drag.ps1"), "-X1", str(a[0]), "-Y1", str(a[1]),
-                        "-X2", str(b[0]), "-Y2", str(b[1])],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.desktop.drag(a, b)
 
     def key(self, key: str, ctrl: bool = False) -> None:
         if key not in VK:
@@ -154,11 +145,7 @@ class User32:
         self.key("V", ctrl=True)
 
     def screenshot(self, path: Path) -> None:
-        path = path.resolve()
-        subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                        "-File", str(APP_DIR / "screenshot.ps1"), "-ImagePath", str(path)],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.desktop.screenshot(path)
 
     def ocr_lines(self, path: Path, script: str = "ocr.ps1") -> list[tuple[str, int, int]]:
         path = path.resolve()

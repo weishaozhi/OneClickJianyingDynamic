@@ -31,12 +31,14 @@ import ctypes
 import re
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 from gui_automation import User32, RECT, VK, COORDS, GuiError
 from semi_auto import clone_draft
 from m3_config import Timing, load_config
 from hotkey import HotkeyManager
+from jianying_mcp_client import JianyingMcp, JianyingMcpError
 
 BASE = Path(__file__).resolve().parent
 VK.setdefault("END", 0x23)
@@ -59,6 +61,8 @@ def _find_jianying_exe() -> str | None:
 TIMING = Timing()
 ABORT = None  # threading.Event, checked between operations
 START_STEP = 1
+MCP: JianyingMcp | None = None
+MCP_PROJECT_ID: str | None = None
 STEP_NAMES = {1: "克隆并打开草稿", 2: "导入素材", 3: "铺满并截取", 4: "转场应用全部", 5: "导出与返回首页"}
 
 
@@ -84,6 +88,19 @@ def _enabled(key: str) -> bool:
 
 def _wait(key: str) -> float:
     return TIMING.wait(key)
+
+
+def _mcp() -> JianyingMcp:
+    global MCP
+    if MCP is None:
+        MCP = JianyingMcp(status=_mcp_status)
+    MCP.start()
+    return MCP
+
+
+def _mcp_status(message: str) -> None:
+    # Replaced per run by run_m3's status callback.
+    print(f"[mcp] {message}", flush=True)
 
 
 def _force_fg(api: User32) -> None:
@@ -113,15 +130,30 @@ def _force_fg(api: User32) -> None:
     time.sleep(_wait('open_first_card') if _enabled('open_first_card') else 0)
 
 
+def _wait_for_process_exit(timeout: float = 12.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        check = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+             "if (Get-Process -Name JianyingPro -EA SilentlyContinue) { 'RUNNING' }"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if "RUNNING" not in check.stdout:
+            return
+        time.sleep(0.2)
+    subprocess.run(["taskkill", "/IM", "JianyingPro.exe", "/T", "/F"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
 def _close_jianying(status) -> None:
     status("关闭剪映（避免克隆登记被内存索引覆盖）…")
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
                     "Get-Process -Name JianyingPro -EA SilentlyContinue | "
-                    "ForEach-Object { try { $_.CloseMainWindow() } catch {} }; "
-                    "Start-Sleep 4; "
-                    "if (Get-Process -Name JianyingPro -EA SilentlyContinue) "
-                    "{ taskkill /IM JianyingPro.exe /T /F | Out-Null }; Start-Sleep 2"],
+                    "ForEach-Object { try { $_.CloseMainWindow() } catch {} }"],
                    check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _wait_for_process_exit()
     status("剪映已关闭")
 
 
@@ -131,13 +163,12 @@ def _start_jianying(api: User32, status) -> None:
     if exe is None:
         raise GuiError("找不到剪映可执行文件（D:\\JianyingPro 下无 JianyingPro.exe）。")
     subprocess.Popen([exe])
-    for _ in range(30):
-        time.sleep(2)
+    for _ in range(240):  # 60s at 250ms; return as soon as the window appears
         if api.find_windows("剪映专业版"):
             break
+        time.sleep(0.25)
     else:
         raise GuiError("剪映启动超时，窗口未出现。")
-    time.sleep(3)
     _force_fg(api)
     status(f"剪映已前台：{api.foreground_title()!r}")
 
@@ -216,7 +247,46 @@ def step1_clone_and_open(api: User32, draft_root: Path, template: str, status):
     except Exception:
         page = "?"
     status(f"当前页面：{page}")
-    if page != "EDITOR":
+
+    opened_by_mcp = False
+    if page != "EDITOR" and TIMING.mcp_enabled("open_project"):
+        try:
+            status("MCP：按草稿名查找副本并打开（不使用剪辑 Agent）")
+            projects = _mcp().list_projects(query=name, kind="editor")
+            exact = [p for p in projects if str(p.get("draft_name", "")) == name]
+            if not exact:
+                raise JianyingMcpError(f"MCP 未找到草稿：{name}")
+            project_id = str(exact[0].get("project_id") or exact[0].get("projectId") or "")
+            if not project_id:
+                raise JianyingMcpError(f"MCP 草稿缺少 project_id：{exact[0]}")
+            global MCP_PROJECT_ID
+            MCP_PROJECT_ID = project_id
+            open_result = _mcp().open_project(project_id)
+            ready = None
+            if isinstance(open_result, dict):
+                ready = open_result.get("ready")
+            if ready is None:
+                try:
+                    state = _mcp().state()
+                    if isinstance(state, dict):
+                        ready = state.get("ready")
+                        status(f"MCP 工程状态：ready={ready} projectId={state.get('projectId')}")
+                except Exception as exc:
+                    status(f"MCP 状态查询未成功：{exc}")
+            if ready is True:
+                # The MCP open call already waited for the editor to be ready.
+                # No fixed 2s sleep and no screenshot-based page detection.
+                opened_by_mcp = True
+            else:
+                page = api.detect_page(BASE / "m3-editor.png", timeout=60)
+                opened_by_mcp = page == "EDITOR"
+            if not opened_by_mcp:
+                raise JianyingMcpError("MCP 打开后页面未进入编辑器。")
+            status(f"MCP 已打开草稿：{name} ({project_id})")
+        except Exception as exc:
+            status(f"MCP 打开草稿失败，回退 GUI 点击：{exc}")
+
+    if page != "EDITOR" and not opened_by_mcp:
         # The clone is stamped with the newest modification time (see
         # semi_auto.clone_draft), and the home page lists drafts newest-first,
         # so the clone is always the first card -- no OCR needed. Double-click
@@ -241,21 +311,24 @@ def step2_import(api: User32, source: Path, token: str, status) -> None:
     # No locking and no clearing: the template ships with FX/text tracks
     # locked and an empty cover track. Just import and drag in.
     status("封面轨模板为空，跳过清轨/锁轨，直接导入并复制")
-    # Import the raw source file.
+    # Import the raw source file. Poll for the dialog instead of sleeping a
+    # fixed import_media wait first.
     if _enabled('import_media'):
         api.click((240, 155))
-        time.sleep(_wait('import_media'))
+        try:
+            api.wait_title("请选择媒体资源", _wait('import_media') + 2.0)
+        except GuiError:
+            status("未检测到标准媒体对话框标题，按坐标继续")
     else:
         status('跳过：导入素材并等待对话框')
-    try:
-        api.wait_title("请选择媒体资源", 8)
-    except Exception:
-        pass  # dialog variants have different titles; coords below still work
     api.click(COORDS["file_name"])
     api.paste(str(source))
     time.sleep(0.5)
     api.click(COORDS["file_open"])
-    time.sleep(_wait('open_file'))
+    try:
+        api.wait_no_title("请选择媒体资源", _wait('open_file') + 2.0)
+    except GuiError:
+        status("媒体对话框关闭检测超时，按坐标继续")
     # Drag the imported thumbnail to the cover-track start.
     p = _shot(api, "m3-imported.png")
     rows = api.ocr_lines(p, "ocr.ps1")
@@ -277,83 +350,6 @@ def step2_import(api: User32, source: Path, token: str, status) -> None:
     status("步骤2完成：素材已导入并拖入封面轨起点")
 
 
-def _read_playhead_seconds(api: User32, status) -> float | None:
-    p = _shot(api, "m3-seek-read.png")
-    rows = api.ocr_lines(p, "ocr_region.ps1")
-    texts = []
-    for t, x, y in rows:
-        if 780 < y < 830 and 900 < x < 1350:
-            norm = (t.replace("：", ":").replace("℃", ":").replace("佣", "00:")
-                    .replace(" ", ""))
-            while "::" in norm:
-                norm = norm.replace("::", ":")
-            texts.append(norm)
-    for norm in texts:
-        m = re.search(r"(\d{1,2}):(\d{2}):(\d{2})(?::(\d{2}))?", norm)
-        if m:
-            hh, mm, ss = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            secs = hh * 3600 + mm * 60 + ss
-            if m.group(4):
-                secs += int(m.group(4)) / 30.0
-            status(f"播放头时间码 {norm} -> {secs:.2f}s")
-            return secs
-    status(f"时间码未读出: {texts}")
-    return None
-
-
-def _seek_ruler_seconds(api: User32, target_seconds: float, guess_x: int,
-                        status, ruler_y: int = 910) -> int:
-    """Click the ruler once at the precomputed target x, then verify.
-
-    Previous feedback loop clicked 27s -> 30s -> 29s while calibrating and
-    could return a 29s split point, cutting one clip short. The x is already
-    computed from segment pitch (65 px/s here), so click it once. Only a
-    small correction is allowed, and it is accepted only if a fresh read
-    confirms the playhead is within tolerance of the target.
-    """
-    x = int(guess_x)
-    api.click((x, ruler_y))
-    time.sleep(0.8)
-    cur = _read_playhead_seconds(api, status)
-    plausible = cur is not None and 0 <= cur <= max(target_seconds * 1.25, target_seconds + 10)
-    if plausible and abs(target_seconds - cur) <= 0.15:
-        status(f"标定完成：一次命中 x={x} t={cur:.2f}s")
-        return x
-    # One bounded correction only. Estimate px/s from where the first click
-    # landed, but never jump far away from the precomputed x.
-    if plausible:
-        px_per_sec = max(10.0, (x - 270) / max(cur, 0.1))
-        corrected = int(round(x + (target_seconds - cur) * px_per_sec))
-        corrected = max(x - 120, min(x + 120, corrected))
-    else:
-        status(f"首次时间码不可信 cur={cur}，微小右移试探")
-        corrected = min(x + 20, 2500)
-    api.click((corrected, ruler_y))
-    time.sleep(0.8)
-    cur2 = _read_playhead_seconds(api, status)
-    ok2 = cur2 is not None and 0 <= cur2 <= max(target_seconds * 1.25, target_seconds + 10)
-    if ok2 and abs(target_seconds - cur2) <= 0.25:
-        status(f"标定完成：微调命中 x={corrected} t={cur2:.2f}s")
-        return corrected
-    err2 = abs(target_seconds - cur2) if ok2 else float("inf")
-    err1 = abs(target_seconds - cur) if plausible else float("inf")
-    if err2 < err1:
-        status(f"标定结束：微调更接近目标 x={corrected} t={cur2}s")
-        return corrected
-    status(f"标定结束：保持首次估算 x={x}（t={cur}s, 微调t={cur2}s）")
-    return x
-
-
-def _probe_duration(source: Path) -> float:
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                          "-of", "default=noprint_wrappers=1:nokey=1", str(source)],
-                         capture_output=True, text=True)
-    try:
-        return float((out.stdout or "0").strip())
-    except ValueError:
-        return 0.0
-
-
 def step3_fill(api: User32, token: str, status, source: Path = None,
                template_seconds: float = 30.0) -> None:
     if not _step(3, status):
@@ -366,10 +362,9 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     target_x = music[-1][1] if music else 2050
     status(f"像素目标：30s终点={target_x}")
 
-    # Select and copy the dragged first clip.
-    rows = api.ocr_lines(p, "ocr.ps1")
-    hits = [(t, x, y) for t, x, y in rows if token in t and 1100 < y < 1300]
-    cx = hits[0][1] + 40 if hits else (cover[0][0] + cover[0][1]) // 2
+    # Select and copy the dragged first clip. The cover run already gives us
+    # exact clip bounds; no OCR token scan needed here.
+    cx = (cover[0][0] + cover[0][1]) // 2
     api.click((cx, COVER_LABEL_Y))
     time.sleep(_wait('copy_first_clip'))
     if _enabled('copy_first_clip'):
@@ -416,7 +411,7 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
 
     time.sleep(_wait('fill_settle'))
     _, cover, _ = _cover_runs(api, "m3-fill-final.png")
-    cover_end = cover[-1][1] if cover else cover_end
+    cover_end = cover[-1][1] if cover else end2
     status(f"按像素粘贴完成：共{pastes}次 cover_end={cover_end} 目标={target_x}")
 
     # Position playhead at the template's 30s pixel point, then cut directly.
@@ -434,6 +429,48 @@ def step3_fill(api: User32, token: str, status, source: Path = None,
     new_end = cover[-1][1] if cover else 0
     status(f"切尾后封面终点={new_end} 切点x={target_x}")
     status("步骤3完成：磁吸铺满并直接切齐模板终点")
+
+def _transition_card_at(api: User32, path: Path):
+    """Return (first_card_center, clip_runs) when search results have loaded."""
+    from PIL import Image
+    p = _shot(api, path.name)
+    im = Image.open(p).convert("RGB")
+    runs, s = [], None
+    for x in range(150, 1000):
+        r, g, b = im.getpixel((x, 290))
+        if (r > 80 or g > 80 or b > 80) and s is None:
+            s = x
+        elif not (r > 80 or g > 80 or b > 80) and s is not None:
+            if x - s > 40:
+                runs.append((s, x - 1))
+            s = None
+    if not runs:
+        return None, []
+    first_card = ((runs[0][0] + runs[0][1]) // 2, 290)
+    clip_runs = [r for r in _runs_at(im, COVER_Y) if r[0] >= 260]
+    return first_card, clip_runs
+
+
+def _cyan_button_in_dialog(api: User32, path: Path):
+    """Locate the wide cyan confirm button of the repeat-frame dialog."""
+    from PIL import Image
+    p = _shot(api, path.name)
+    im = Image.open(p).convert("RGB")
+    best = None
+    for yy in range(450, 900, 4):
+        rs = None
+        for x in range(1000, 2560):
+            r, g, b = im.getpixel((x, yy))
+            on = (r < 90 and g > 140 and b > 160)
+            if on and rs is None:
+                rs = x
+            if not on and rs is not None:
+                w = x - rs
+                if w >= 60 and (best is None or w > best[2]):
+                    best = (rs, yy, w)
+                rs = None
+    return best
+
 
 def step4_transition(api: User32, transition: str, status,
                      search_wait: float = 3.0) -> None:
@@ -458,61 +495,71 @@ def step4_transition(api: User32, transition: str, status,
         api.paste(transition)
         time.sleep(_wait('transition_search'))
         api.key("ENTER")
-        time.sleep(_wait('transition_results'))
+        # Poll for search results instead of always waiting the full 3s.
+        first_card, clip_runs = None, []
+        deadline = time.monotonic() + max(search_wait, _wait('transition_results')) + 4.0
+        while time.monotonic() < deadline:
+            _check_abort(status)
+            first_card, clip_runs = _transition_card_at(api, BASE / "m3-trans-panel.png")
+            if first_card:
+                break
+            time.sleep(0.3)
+        if not first_card:
+            status("转场搜索结果未检出，使用默认坐标继续")
+            first_card, clip_runs = (255, 290), []
     else:
         status('跳过：转场搜索')  # results need ~3s to load
-    p = _shot(api, "m3-trans-panel.png")
-    im = Image.open(p).convert("RGB")
-    # First result card: first wide bright run on the thumbnail row.
-    runs, s, y = [], None, 290
-    for x in range(150, 1000):
-        r, g, b = im.getpixel((x, y))
-        on = (r > 80 or g > 80 or b > 80)
-        if on and s is None:
-            s = x
-        if not on and s is not None:
-            if x - s > 40:
-                runs.append((s, x - 1))
-            s = None
-    first_card = ((runs[0][0] + runs[0][1]) // 2, 290) if runs else (255, 290)
-    clip_runs = [r for r in _runs_at(im, COVER_Y) if r[0] >= 260]
+        first_card, clip_runs = _transition_card_at(api, BASE / "m3-trans-panel.png")
     seam_x = clip_runs[0][1] + 2 if clip_runs else 485
     status(f"拖转场 {first_card} -> 第一接缝 {(seam_x, COVER_Y)}")
     if _enabled('drag_transition'):
         api.drag(first_card, (seam_x, COVER_Y))
-        time.sleep(_wait('drag_transition'))
+        # The repeat-frame dialog can take >2s to appear after the drop, so
+        # keep polling for a few seconds. A wide cyan run in the dialog zone
+        # is the calibrated 知道了 button.
+        best = None
+        deadline = time.monotonic() + max(_wait('drag_transition') + 4.0, 6.0)
+        time.sleep(min(_wait('drag_transition'), 1.0))
+        while time.monotonic() < deadline:
+            _check_abort(status)
+            best = _cyan_button_in_dialog(api, BASE / "m3-trans-dragged.png")
+            if best:
+                break
+            time.sleep(0.25)
     else:
         status('跳过：拖入转场')
-    p = _shot(api, "m3-trans-dragged.png")
-    im = Image.open(p).convert("RGB")
-    # Confirm the repeat-frame dialog if present (wide cyan button, dialog zone).
-    best = None
-    for yy in range(450, 900, 4):
-        rs = None
-        for x in range(1000, 2560):
-            r, g, b = im.getpixel((x, yy))
-            on = (r < 90 and g > 140 and b > 160)
-            if on and rs is None:
-                rs = x
-            if not on and rs is not None:
-                w = x - rs
-                if w >= 60 and (best is None or w > best[2]):
-                    best = (rs, yy, w)
-                rs = None
+        best = _cyan_button_in_dialog(api, BASE / "m3-trans-dragged.png")
     if best:
         cx = best[0] + best[2] // 2
+        cy = best[1]
         if _enabled('confirm_dialog'):
-            api.click((cx, best[1]))
-            time.sleep(_wait('confirm_dialog'))
+            api.click((cx, cy))
+            # Wait until the dialog actually disappears before selecting the
+            # seam; otherwise the following clicks land on the modal.
+            gone_deadline = time.monotonic() + max(_wait('confirm_dialog') + 2.0, 3.0)
+            while time.monotonic() < gone_deadline:
+                if _cyan_button_in_dialog(api, BASE / "m3-trans-dialog-after.png") is None:
+                    break
+                time.sleep(0.25)
         else:
             status('跳过：确认重复帧提示')
-        status(f"确认重复帧提示 {(cx, best[1])}")
+        status(f"确认重复帧提示 {(cx, cy)}")
+    else:
+        status("未检测到重复帧弹窗，继续选中接缝")
     # Select the seam's transition, then 应用全部.
     if _enabled('select_seam'):
         api.click((seam_x, 1210))
         time.sleep(_wait('select_seam'))
     else:
         status('跳过：选中接缝转场')
+    # Late dialog guard: if the modal appeared after the seam click, confirm
+    # it first so 应用全部 is not swallowed by the modal.
+    late_dialog = _cyan_button_in_dialog(api, BASE / "m3-trans-late-dialog.png")
+    if late_dialog:
+        lx = late_dialog[0] + late_dialog[2] // 2
+        api.click((lx, late_dialog[1]))
+        time.sleep(max(_wait('confirm_dialog'), 0.8))
+        status(f"补充确认重复帧弹窗 {(lx, late_dialog[1])}")
     p = _shot(api, "m3-seam-selected.png")
     im = Image.open(p).convert("RGB")
     crop = im.crop((2000, 650, 2560, 1150))
@@ -532,7 +579,6 @@ def step4_transition(api: User32, transition: str, status,
         time.sleep(_wait('apply_all'))
     else:
         status('跳过：应用全部')
-    _shot(api, "m3-applied.png")
     status("步骤4完成：转场已应用到全部接缝")
 
 
@@ -545,10 +591,77 @@ def step5_export(api: User32, output_dir: Path, status,
     if not any(_enabled(key) for key in step5_keys):
         status("跳过步骤5：所有操作均已禁用")
         return None
-    from PIL import Image
-    _force_fg(api)
+    global MCP_PROJECT_ID
     output_dir = Path(output_dir)
     baseline = {p for p in output_dir.glob("*.mp4")} if output_dir.exists() else set()
+    if TIMING.mcp_enabled("export_video"):
+        try:
+            if not MCP_PROJECT_ID:
+                raise JianyingMcpError("没有可用的 MCP projectId；请先执行步骤1或启用 GUI 导出回退。")
+            status(f"MCP：导出草稿 projectId={MCP_PROJECT_ID} -> {output_dir}")
+            request_id = str(uuid.uuid4())
+            result = _mcp().export_video(
+                MCP_PROJECT_ID,
+                output_dir,
+                title=MCP_PROJECT_ID[:24] or "jianying-export",
+                request_id=request_id,
+            )
+            if isinstance(result, dict):
+                status(f"MCP 导出受理：status={result.get('status')} phase={result.get('phase')} "
+                       f"jobId={result.get('jobId')}")
+            status("MCP 导出请求已受理，按导出回执等待完成。")
+            # The connector owns the native export queue. Poll the same export
+            # request by its heartbeat arguments until terminal.
+            deadline = time.time() + 600
+            stable: dict[Path, tuple[int, float]] = {}
+            poll_args = None
+            poll_after = 1.0
+            terminal = False
+            if isinstance(result, dict):
+                hb = result.get("heartbeat")
+                if isinstance(hb, dict) and isinstance(hb.get("arguments"), dict):
+                    poll_args = hb["arguments"]
+                    try:
+                        poll_after = max(0.2, float(hb.get("pollAfterMs", 1000)) / 1000.0)
+                    except (TypeError, ValueError):
+                        poll_after = 1.0
+                terminal = bool(result.get("terminal"))
+            while time.time() < deadline:
+                _check_abort(status)
+                if poll_args is not None:
+                    try:
+                        poll = _mcp().call_tool("export_video", poll_args, timeout=60.0)
+                        if isinstance(poll, dict):
+                            if poll.get("terminal"):
+                                if not terminal:
+                                    status(f"MCP 导出终态：status={poll.get('status')} phase={poll.get('phase')}")
+                                terminal = True
+                            elif poll.get("status"):
+                                status(f"MCP 导出进度：{poll.get('status')} {poll.get('progress', 0)}%")
+                    except Exception as exc:
+                        status(f"MCP 导出回执查询未成功：{exc}")
+                stable_after = 1.0 if terminal else 4.0
+                for f in (output_dir.glob("*.mp4") if output_dir.exists() else []):
+                    if f in baseline:
+                        continue
+                    try:
+                        size = f.stat().st_size
+                    except OSError:
+                        continue
+                    prev = stable.get(f)
+                    if prev and prev[0] == size and time.time() - prev[1] >= stable_after:
+                        status(f"MCP 导出完成：{f.name} ({size} bytes)")
+                        status("步骤5完成")
+                        return f
+                    if not prev or prev[0] != size:
+                        stable[f] = (size, time.time())
+                time.sleep(min(1.0, poll_after))
+            raise JianyingMcpError("MCP 导出已受理，但等待输出文件超时。")
+        except Exception as exc:
+            status(f"MCP 导出失败，回退 GUI 导出：{exc}")
+
+    from PIL import Image
+    _force_fg(api)
     if _enabled('open_export'):
         api.click(COORDS["export_button"])
         time.sleep(_wait('open_export'))
@@ -636,11 +749,14 @@ def step5_export(api: User32, output_dir: Path, status,
 def run_m3(source, draft_root, template, output_dir=None, save_mode="video",
            status=print, transition: str = "柔雅衔接", export_wait: float = 15.0,
            search_wait: float = 3.0, timing_data: dict | None = None,
-           start_step: int = 1, abort_event=None):
-    global TIMING, ABORT, START_STEP
+           start_step: int = 1, abort_event=None, mcp=None):
+    global TIMING, ABORT, START_STEP, MCP, MCP_PROJECT_ID
     TIMING = Timing(timing_data or load_config())
     ABORT = abort_event
     START_STEP = max(1, min(5, int(start_step)))
+    MCP = mcp
+    MCP_PROJECT_ID = None
+    globals()["_mcp_status"] = status
     _check_abort(status)
     source = Path(source).resolve()
     draft_root = Path(draft_root).resolve()

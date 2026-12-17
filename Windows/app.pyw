@@ -8,7 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 import traceback
 
 from engine import JobError, default_draft_root, process, template_names
-from m3_config import OPERATIONS, STEP_KEYS, load_config, save_config
+from m3_config import OPERATIONS, STEP_KEYS, NO_WAIT_KEYS, load_config, save_config
 from hotkey import HotkeyManager
 
 
@@ -208,13 +208,18 @@ class Window:
             for key in keys:
                 item = self.config_data["operations"][key]
                 enabled = tk.BooleanVar(value=bool(item.get("enabled", True)))
-                wait = tk.StringVar(value=str(int(item.get("wait_ms", 0))))
-                self.config_vars[key] = (enabled, wait)
-                ttk.Checkbutton(content, text=labels[key], variable=enabled).grid(
-                    row=row, column=0, sticky="w", padx=(16, 6), pady=1)
-                ttk.Entry(content, textvariable=wait, width=8).grid(
-                    row=row, column=1, sticky="w", pady=1)
-                ttk.Label(content, text="ms").grid(row=row, column=2, sticky="w")
+                if key in NO_WAIT_KEYS:
+                    self.config_vars[key] = (enabled, None)
+                    ttk.Checkbutton(content, text=labels[key], variable=enabled).grid(
+                        row=row, column=0, columnspan=3, sticky="w", padx=(16, 6), pady=1)
+                else:
+                    wait = tk.StringVar(value=str(int(item.get("wait_ms", 0))))
+                    self.config_vars[key] = (enabled, wait)
+                    ttk.Checkbutton(content, text=labels[key], variable=enabled).grid(
+                        row=row, column=0, sticky="w", padx=(16, 6), pady=1)
+                    ttk.Entry(content, textvariable=wait, width=8).grid(
+                        row=row, column=1, sticky="w", pady=1)
+                    ttk.Label(content, text="ms").grid(row=row, column=2, sticky="w")
                 row += 1
 
         buttons = ttk.Frame(content)
@@ -239,6 +244,9 @@ class Window:
         for key, (enabled, wait) in self.config_vars.items():
             item = self.config_data["operations"][key]
             item["enabled"] = bool(enabled.get())
+            if wait is None:
+                item.pop("wait_ms", None)
+                continue
             try:
                 item["wait_ms"] = max(0, int(wait.get()))
             except (TypeError, ValueError):

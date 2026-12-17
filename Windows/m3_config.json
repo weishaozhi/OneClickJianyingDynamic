@@ -1,16 +1,14 @@
 {
   "operations": {
     "close_jianying": {
-      "enabled": true,
-      "wait_ms": 2000
+      "enabled": true
     },
     "clone_draft": {
       "enabled": true,
       "wait_ms": 500
     },
     "start_jianying": {
-      "enabled": true,
-      "wait_ms": 2000
+      "enabled": true
     },
     "open_first_card": {
       "enabled": true,
@@ -45,10 +43,6 @@
       "wait_ms": 200
     },
     "split_clip": {
-      "enabled": true,
-      "wait_ms": 200
-    },
-    "select_tail": {
       "enabled": true,
       "wait_ms": 200
     },
@@ -104,6 +98,12 @@
       "enabled": true,
       "wait_ms": 1500
     }
+  },
+  "mcp": {
+    "enabled": true,
+    "open_project": true,
+    "export_video": true,
+    "host_conversation_id": "oneclick-jianging-m3"
   },
   "ui": {
     "expanded": {
